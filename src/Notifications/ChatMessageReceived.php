@@ -145,7 +145,9 @@ class ChatMessageReceived extends Notification implements ShouldQueue
      */
     public function toFcm($notifiable)
     {
-        return PushNotification::createFcmMessage($this->title, $this->message, $this->data);
+        // A driver answers it from the notification with an inline reply (Navigator's `chat_message_received`
+        // category); anyone else's app is sent the push as before.
+        return PushNotification::createFcmMessage($this->title, $this->message, $this->data, static::answeredByDriver($notifiable) ? 'chat_message_received' : null);
     }
 
     /**
@@ -155,6 +157,28 @@ class ChatMessageReceived extends Notification implements ShouldQueue
      */
     public function toApn($notifiable)
     {
-        return PushNotification::createApnMessage($this->title, $this->message, $this->data, 'chat_message_received');
+        // An app without this category registered shows the push without buttons, so iOS always carries it.
+        return PushNotification::createApnMessage($this->title, $this->message, $this->data, 'chat_message_received', 'chat_message_received');
+    }
+
+    /**
+     * Whether the recipient reads this in Navigator, which posts the notification itself on Android
+     * with a reply on it. Anyone else's Android app is sent the push as before.
+     */
+    protected static function answeredByDriver($notifiable): bool
+    {
+        if (!is_object($notifiable)) {
+            return false;
+        }
+        if (method_exists($notifiable, 'isType') && $notifiable->isType('driver')) {
+            return true;
+        }
+        // Older driver accounts have no user type; their driver profile says it.
+        $driver = 'Fleetbase\\FleetOps\\Models\\Driver';
+        try {
+            return class_exists($driver) && !empty($notifiable->uuid) && $driver::where('user_uuid', $notifiable->uuid)->exists();
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 }
