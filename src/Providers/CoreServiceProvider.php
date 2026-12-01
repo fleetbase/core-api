@@ -69,6 +69,9 @@ class CoreServiceProvider extends ServiceProvider
             \Fleetbase\Http\Middleware\AuthenticateOnceWithBasicAuth::class,
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
             \Fleetbase\Http\Middleware\LogApiRequests::class,
+            // A person's own token (a driver's, a customer's) acts only as that person.
+            \Fleetbase\Http\Middleware\GatePersonalAccessToken::class,
+            \Fleetbase\Http\Middleware\IdempotentRequest::class,
         ],
         'fleetbase.platform-api' => [
             \Fleetbase\Http\Middleware\ThrottleRequests::class,
@@ -83,6 +86,8 @@ class CoreServiceProvider extends ServiceProvider
             \Fleetbase\Http\Middleware\AuthenticateApiOrPlatformToken::class,
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
             \Fleetbase\Http\Middleware\LogApiRequests::class,
+            \Fleetbase\Http\Middleware\GatePersonalAccessToken::class,
+            \Fleetbase\Http\Middleware\IdempotentRequest::class,
         ],
     ];
 

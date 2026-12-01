@@ -46,6 +46,10 @@ class AuthenticateOnceWithBasicAuth
             return response()->error('Oops! No api credentials found with this request', 401);
         }
 
+        // Nothing a previous request left in a reused session may say a person is calling;
+        // only a personal access token found below marks this request as one.
+        Auth::markPersonalAccessToken($request, null);
+
         // Check if sanctum token
         if ($sanctumToken = $this->getSanctumToken($token)) {
             return $this->authenticateSanctumToken($sanctumToken, $request);
@@ -161,6 +165,13 @@ class AuthenticateOnceWithBasicAuth
             } else {
                 Auth::setApiKey($sanctumToken);
             }
+
+            // The organization's credential above stands in for the person's token in the
+            // session, which on its own would make this request indistinguishable from one
+            // signed with the organization's key. Mark it as a person's token either way, so
+            // what a driver (or any person) may do is never decided by whether their
+            // organization happens to have an API key.
+            Auth::markPersonalAccessToken($request, $sanctumToken);
 
             return true;
         }
