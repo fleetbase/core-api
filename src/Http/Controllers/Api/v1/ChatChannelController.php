@@ -246,16 +246,30 @@ class ChatChannelController extends Controller
             );
         }
 
-        // Find the user from the public id
-        try {
-            $participantUser = User::findRecordOrFail($participantUserId);
-        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $exception) {
+        // Only people of this organisation, the same rule create uses: a public id from another
+        // organisation must not pull its user into the channel, where they would be sent every message.
+        $participantUser = User::where(function ($query) use ($participantUserId) {
+            $query->where('public_id', $participantUserId)->orWhere('uuid', $participantUserId);
+        })
+            ->where(function ($query) {
+                $query->where('company_uuid', session('company'))->orWhereHas('companyUsers', function ($query) {
+                    $query->where('company_uuid', session('company'));
+                });
+            })
+            ->first();
+        if (!$participantUser) {
             return response()->json(
                 [
                     'error' => 'User to add as participant not found.',
                 ],
                 422
             );
+        }
+
+        // Someone already in the channel stays one participant: adding them again changes nothing.
+        $existing = ChatParticipant::where('chat_channel_uuid', $chatChannel->uuid)->where('user_uuid', $participantUser->uuid)->first();
+        if ($existing) {
+            return new ChatParticipantResource($existing);
         }
 
         // Create the new chat participant

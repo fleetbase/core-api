@@ -970,6 +970,23 @@ test('public chat channel participant endpoints add remove and reject missing re
         ->and($missingParticipant->getData(true))->toBe(['error' => 'Chat participant resource not found.']);
 });
 
+test('public chat channel adds only people of the organisation, and each person once', function () {
+    chat_channel_controller_database();
+
+    $otherCompany = public_chat_channel_controller()->addParticipant('chat_current', Request::create('/v1/chat-channels/chat_current/add-participant', 'POST', [
+        'user' => 'user_other',
+    ]));
+    $already = public_chat_channel_controller()->addParticipant('chat_current', Request::create('/v1/chat-channels/chat_current/add-participant', 'POST', [
+        'user' => 'user_active',
+    ]));
+
+    expect($otherCompany->getStatusCode())->toBe(422)
+        ->and($otherCompany->getData(true))->toBe(['error' => 'User to add as participant not found.'])
+        ->and(ChatParticipant::where('user_uuid', 'user-other-company')->where('chat_channel_uuid', 'channel-current')->exists())->toBeFalse()
+        ->and($already->resource->public_id)->toBe('participant_active')
+        ->and(ChatParticipant::where('user_uuid', 'user-active')->where('chat_channel_uuid', 'channel-current')->count())->toBe(1);
+});
+
 test('public chat channel messages create records reject missing references and delete safely', function () {
     chat_channel_controller_database();
 
