@@ -207,7 +207,12 @@ class ChatChannelController extends Controller
                 $chatChannel = null;
             }
         }
-        $users         = User::where('company_uuid', session('company'))->get();
+        // Everyone in the organisation, also those whose primary organisation is another one
+        $users = User::where(function ($query) {
+            $query->where('company_uuid', session('company'))->orWhereHas('companyUsers', function ($query) {
+                $query->where('company_uuid', session('company'));
+            });
+        })->get();
 
         if ($chatChannel) {
             $users = $users->filter(function ($user) use ($chatChannel) {
