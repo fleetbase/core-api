@@ -1234,6 +1234,17 @@ test('public chat channel requests made with the organisation key are not held t
         ->and($deleted->resource->public_id)->toBe('chat_current');
 });
 
+test('public chat channel participation check answers yes for the organisation key itself', function () {
+    chat_channel_controller_database();
+
+    // Every caller asks callerUserUuid() first, so the key's answer is checked on the helper directly
+    public_chat_channel_as_organisation_key('user-extra');
+    $participates = new ReflectionMethod(public_chat_channel_controller(), 'callerParticipatesIn');
+    $participates->setAccessible(true);
+
+    expect($participates->invoke(public_chat_channel_controller(), 'channel-other-company'))->toBeTrue();
+});
+
 test('public chat channel does not treat a personal token as the organisation key', function () {
     chat_channel_controller_database();
 

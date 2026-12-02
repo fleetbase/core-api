@@ -541,3 +541,59 @@ test('chat message received notification exposes broadcast channels and stable p
             'channel'   => 'chat_channel_public_1',
         ]);
 });
+
+test('chat message received notification gives an attachment a body and a driver a reply button', function () {
+    notification_mail_container();
+    config()->set('firebase.projects.app', [
+        'project_id'  => 'fleetbase-test',
+        'credentials' => [
+            'type'                        => 'service_account',
+            'project_id'                  => 'fleetbase-test',
+            'private_key_id'              => 'test-key-id',
+            'private_key'                 => notification_firebase_private_key(),
+            'client_email'                => 'firebase@test.invalid',
+            'client_id'                   => '1234567890',
+            'auth_uri'                    => 'https://accounts.google.com/o/oauth2/auth',
+            'token_uri'                   => 'https://oauth2.googleapis.com/token',
+            'auth_provider_x509_cert_url' => 'https://www.googleapis.com/oauth2/v1/certs',
+            'client_x509_cert_url'        => 'https://www.googleapis.com/robot/v1/metadata/x509/firebase%40test.invalid',
+        ],
+    ]);
+    $sender = notification_chat_participant([
+        'uuid'      => 'sender-participant-1',
+        'public_id' => 'chat_participant_sender',
+    ], notification_user(['uuid' => 'sender-user-1', 'name' => 'Dispatcher Dana']));
+    $driver    = notification_user(['uuid' => 'driver-user-1', 'name' => 'Driver Riley', 'type' => 'driver']);
+    $recipient = notification_chat_participant([
+        'uuid'      => 'recipient-participant-1',
+        'public_id' => 'chat_participant_recipient',
+    ], $driver);
+
+    // A photo sent on its own: no text at all
+    $message = new ChatMessage();
+    $message->setRawAttributes([
+        'uuid'              => 'message-uuid-2',
+        'public_id'         => 'chat_message_public_2',
+        'sender_uuid'       => 'sender-participant-1',
+        'chat_channel_uuid' => 'chat-channel-uuid-1',
+        'content'           => null,
+    ], true);
+    $message->setRelation('sender', $sender);
+    $message->setRelation('chatChannel', notification_chat_channel(['uuid' => 'chat-channel-uuid-1', 'public_id' => 'chat_channel_public_1']));
+
+    $notification = new ChatMessageReceived($message, $recipient);
+    $driverPush   = notification_with_firebase_app(fn () => $notification->toFcm($driver));
+    $plainPush    = notification_with_firebase_app(fn () => $notification->toFcm(null));
+
+    expect($notification->toArray()['body'])->toBe('Sent an attachment')
+        // A driver's Android app posts the notification itself, with a reply on it
+        ->and($driverPush->notification)->toBeNull()
+        ->and($driverPush->data)->toMatchArray([
+            'title'    => 'Message from Dispatcher Dana',
+            'body'     => 'Sent an attachment',
+            'category' => 'chat_message_received',
+        ])
+        // Something that is not a person is sent the push as before
+        ->and($plainPush->notification->body)->toBe('Sent an attachment')
+        ->and($plainPush->data)->not->toHaveKey('category');
+});

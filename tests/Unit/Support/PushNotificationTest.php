@@ -372,3 +372,55 @@ it('creates fcm messages with notification data custom options and configured cl
         ])
         ->and(config('firebase.projects.app'))->not->toHaveKey('credentials_file');
 });
+
+it('creates answerable fcm messages as data only with the alert and category kept for ios', function () {
+    $messaging                                = new PushNotificationMessagingFake();
+    PushNotificationFcmTestDouble::$messaging = $messaging;
+    bind_test_container([
+        'firebase.projects.app' => [
+            'project_id'  => 'fleetbase-test',
+            'credentials' => ['client_email' => 'firebase@test.invalid'],
+        ],
+    ]);
+
+    $message = PushNotificationFcmTestDouble::createFcmMessage('Message from Dana', 'Package is loaded.', [
+        'id'      => 'chat_message_1',
+        'unread'  => 3,
+        'urgent'  => true,
+        'muted'   => false,
+        'message' => ['content' => 'Package is loaded.'],
+        'skipped' => null,
+    ], 'chat_message_received');
+
+    expect($message)->toBeInstanceOf(FcmMessage::class)
+        ->and($message->notification)->toBeNull()
+        ->and($message->client)->toBe($messaging)
+        // FCM data values are strings: scalars are cast, arrays sent as JSON, nulls left out
+        ->and($message->data)->toBe([
+            'id'       => 'chat_message_1',
+            'unread'   => '3',
+            'urgent'   => 'true',
+            'muted'    => 'false',
+            'message'  => '{"content":"Package is loaded."}',
+            'title'    => 'Message from Dana',
+            'body'     => 'Package is loaded.',
+            'category' => 'chat_message_received',
+        ])
+        ->and($message->toArray())->not->toHaveKey('notification')
+        ->and($message->toArray())->toMatchArray([
+            'android' => [
+                'priority'    => 'high',
+                'fcm_options' => ['analytics_label' => 'analytics'],
+            ],
+            'apns' => [
+                'payload' => [
+                    'aps' => [
+                        'alert'    => ['title' => 'Message from Dana', 'body' => 'Package is loaded.'],
+                        'sound'    => 'default',
+                        'category' => 'chat_message_received',
+                    ],
+                ],
+                'fcm_options' => ['analytics_label' => 'analytics'],
+            ],
+        ]);
+});

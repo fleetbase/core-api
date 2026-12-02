@@ -335,3 +335,20 @@ test('api or platform middleware accepts the platform token and hands every othe
 
     Carbon::setTestNow();
 });
+
+test('platform api hands out no token it cannot decrypt and replaces an unreadable last use', function () {
+    platform_api_fixture();
+    Carbon::setTestNow(Carbon::parse('2026-07-17 13:00:00'));
+    PlatformApi::rotateToken();
+
+    // A copy kept under another app key (or tampered with) cannot be decrypted.
+    Fleetbase\Models\Setting::configureSystem(PlatformApi::TOKEN_ENCRYPTED_KEY, 'not-an-encrypted-payload');
+    expect(PlatformApi::token())->toBeNull();
+
+    // A last-used time that cannot be parsed is written over rather than trusted.
+    Fleetbase\Models\Setting::configureSystem(PlatformApi::TOKEN_LAST_USED_KEY, 'not a timestamp');
+    PlatformApi::markUsed();
+    expect(PlatformApi::status()['last_used_at'])->toBe('2026-07-17T13:00:00.000000Z');
+
+    Carbon::setTestNow();
+});

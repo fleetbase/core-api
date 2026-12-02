@@ -1495,6 +1495,32 @@ namespace {
             ]);
     });
 
+    test('basic auth middleware refuses an expired sanctum token and says the session expired', function () {
+        $capsule = middleware_contracts_basic_auth_database();
+        session()->flush();
+        $capsule->getConnection('mysql')->table('personal_access_tokens')->insert([
+            'id' => 5, 'tokenable_type' => FleetbaseUser::class, 'tokenable_id' => 'sanctum-user-valid-company', 'name' => 'expired', 'token' => hash('sha256', 'plain-expired-token'), 'abilities' => json_encode(['*']), 'expires_at' => '2020-01-01 00:00:00', 'created_at' => '2026-07-18 00:00:00', 'updated_at' => '2026-07-18 00:00:00',
+        ]);
+
+        $continued = false;
+        $response  = (new AuthenticateOnceWithBasicAuth())->handle(
+            Request::create('/v1/orders', 'GET', [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer plain-expired-token']),
+            function () use (&$continued) {
+                $continued = true;
+
+                return new JsonResponse(['ok' => true]);
+            }
+        );
+
+        expect($continued)->toBeFalse()
+            ->and($response->getStatusCode())->toBe(401)
+            ->and($response->getData(true))->toMatchArray([
+                'errors' => ['Oops! The api credentials provided were not valid'],
+                'code'   => 'session_expired',
+            ])
+            ->and(session('user'))->toBeNull();
+    });
+
     test('basic auth middleware returns the generic invalid response for unsupported auth results', function () {
         middleware_contracts_fixture();
 

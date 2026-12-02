@@ -613,9 +613,12 @@ namespace {
     }
 
     if (!function_exists('response')) {
-        function response(): AcceptCompanyInviteTestResponseFactory
+        // Like Laravel's helper: the factory without arguments, a response made by it with them.
+        function response(mixed ...$arguments): AcceptCompanyInviteTestResponseFactory|Illuminate\Http\Response
         {
-            return new AcceptCompanyInviteTestResponseFactory();
+            $factory = new AcceptCompanyInviteTestResponseFactory();
+
+            return $arguments === [] ? $factory : $factory->make(...$arguments);
         }
     }
 
@@ -650,6 +653,11 @@ namespace {
                 ], $data),
                 401
             );
+        }
+
+        public function make(mixed $content = '', int $status = 200, array $headers = []): Illuminate\Http\Response
+        {
+            return new Illuminate\Http\Response($content, $status, $headers);
         }
 
         public function json(mixed $data, int $statusCode = 200, array $headers = []): JsonResponse
