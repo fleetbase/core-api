@@ -19,6 +19,9 @@ trait PushesToApps
             return null;
         }
 
-        return PushMessage::create($title, $body, (array) ($this->data ?? []))->category($this->pushCategory ?? 'view_order');
+        return PushMessage::create($title, $body, (array) ($this->data ?? []))
+            ->category($this->pushCategory ?? 'view_order')
+            // `$pushAnswerable`: the app answers it from the notification (see PushMessage::$answerable).
+            ->answerable((bool) ($this->pushAnswerable ?? false));
     }
 }

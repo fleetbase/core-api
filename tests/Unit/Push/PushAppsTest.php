@@ -422,6 +422,30 @@ test('push message fluent setters render into both provider payloads', function 
         ->and($silent['aps'])->not->toHaveKey('badge');
 });
 
+test('an answerable push goes to Android as data with its category and to iOS as an alert with it', function () {
+    $message = PushMessage::create('New order offer', 'Pickup at 5th Ave', ['id' => 'order_public'])
+        ->category('order_ping')
+        ->answerable();
+
+    $fcm = $message->toFcmArray(['android_channel_id' => 'offers']);
+
+    expect($message->answerable)->toBeTrue()
+        ->and($fcm)->not->toHaveKey('notification')
+        ->and($fcm['android'])->not->toHaveKey('notification')
+        ->and($fcm['android']['priority'])->toBe('high')
+        ->and($fcm['data'])->toBe(['id' => 'order_public', 'title' => 'New order offer', 'body' => 'Pickup at 5th Ave', 'category' => 'order_ping'])
+        ->and($fcm['apns']['payload']['aps'])->toMatchArray([
+            'category' => 'order_ping',
+            'alert'    => ['title' => 'New order offer', 'body' => 'Pickup at 5th Ave'],
+        ]);
+
+    // Without a category there are no buttons to show, so it is an ordinary push
+    $plain = PushMessage::create('Hi', 'There')->answerable()->toFcmArray();
+
+    expect($plain['notification'])->toBe(['title' => 'Hi', 'body' => 'There'])
+        ->and($plain['apns']['payload']['aps'])->not->toHaveKey('alert');
+});
+
 test('push outcomes name what happened to a token', function () {
     expect(PushOutcome::sent()->is(PushOutcome::SENT))->toBeTrue()
         ->and(PushOutcome::dead('Unregistered')->reason)->toBe('Unregistered')

@@ -16,7 +16,12 @@ use Pushok\Client as PushOkClient;
 
 class PushNotification
 {
-    public static function createApnMessage(string $title, string $body, array $data = [], ?string $action = null): ApnMessage
+    /**
+     * @param string|null $category the iOS notification category (`aps.category`), which picks the
+     *                              buttons the app registered for it (Navigator: `chat_message_received`,
+     *                              `order_ping`). Null leaves the push without buttons, as before.
+     */
+    public static function createApnMessage(string $title, string $body, array $data = [], ?string $action = null, ?string $category = null): ApnMessage
     {
         $client     = static::getApnClient();
         $message    = ApnMessage::create()
@@ -32,13 +37,28 @@ class PushNotification
             $message->action($action, $data);
         }
 
+        if ($category) {
+            $message->category($category);
+        }
+
         $message->via($client);
 
         return $message;
     }
 
-    public static function createFcmMessage(string $title, string $body, array $data = []): FcmMessage
+    /**
+     * @param string|null $category a push the driver answers from the notification (Navigator:
+     *                              `chat_message_received`, `order_ping`). Android only adds buttons to a
+     *                              notification the app posts itself, so such a push is sent to Android as
+     *                              data only (`title`, `body` and `category` in the data) and the app shows
+     *                              it; iOS gets the alert with `aps.category`. See createActionableFcmMessage().
+     */
+    public static function createFcmMessage(string $title, string $body, array $data = [], ?string $category = null): FcmMessage
     {
+        if ($category) {
+            return static::createActionableFcmMessage($title, $body, $data, $category);
+        }
+
         // Configure FCM
         static::configureFcmClient();
 
@@ -76,8 +96,57 @@ class PushNotification
             ->usingClient(static::getFcmMessagingClient());
     }
 
-    public static function getApnClient(): PushOkClient
+    /**
+     * A push with answer buttons, through FCM. With a `notification` block Android shows the push
+     * itself while the app is in the background, and it can't carry buttons; without one, the app
+     * receives it and posts the notification with the category's buttons (and, for an offer, its
+     * countdown). An iOS device reached through FCM still gets an ordinary alert, with the category.
+     */
+    public static function createActionableFcmMessage(string $title, string $body, array $data, string $category): FcmMessage
     {
+        static::configureFcmClient();
+
+        $strings = [];
+        foreach ($data as $key => $value) {
+            if ($value === null) {
+                continue;
+            }
+            $strings[(string) $key] = is_scalar($value) ? (is_bool($value) ? ($value ? 'true' : 'false') : (string) $value) : json_encode($value);
+        }
+        $strings = array_merge($strings, ['title' => $title, 'body' => $body, 'category' => $category]);
+
+        return (new FcmMessage(notification: null))
+            ->data($strings)
+            ->custom([
+                'android' => [
+                    // High priority so the push is delivered (and shown) while the device is in Doze
+                    'priority'    => 'high',
+                    'fcm_options' => [
+                        'analytics_label' => 'analytics',
+                    ],
+                ],
+                'apns' => [
+                    'payload' => [
+                        'aps' => [
+                            'alert'    => ['title' => $title, 'body' => $body],
+                            'sound'    => 'default',
+                            'category' => $category,
+                        ],
+                    ],
+                    'fcm_options' => [
+                        'analytics_label' => 'analytics',
+                    ],
+                ],
+            ])
+            ->usingClient(static::getFcmMessagingClient());
+    }
+
+    /**
+     * @param bool|null $production which of Apple's services to use; the configured one when null
+     */
+    public static function getApnClient(?bool $production = null): PushOkClient
+    {
+        $forced = $production;
         $config = config('broadcasting.connections.apn');
 
         // Get the APN key file and it's contents and store to config
@@ -98,7 +167,7 @@ class PushNotification
         if ($production === null) {
             $production = app()->isProduction();
         }
-        $isProductionEnv = Utils::castBoolean($production);
+        $isProductionEnv = $forced ?? Utils::castBoolean($production);
 
         return new PushOkClient(PuskOkToken::create($config), $isProductionEnv);
     }

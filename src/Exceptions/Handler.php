@@ -52,7 +52,8 @@ class Handler extends ExceptionHandler
      */
     protected function unauthenticated($request, AuthenticationException $exception)
     {
-        return response()->error('Unauthenticated.', 401);
+        // Why a revoked or expired personal token stopped working, when that is known (`code`).
+        return response()->error('Unauthenticated.', 401, \Fleetbase\Support\TokenRevocation::errorData($request));
     }
 
     /**

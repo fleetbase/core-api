@@ -5,6 +5,7 @@ namespace Fleetbase\Http\Middleware;
 use Fleetbase\Models\ApiCredential;
 use Fleetbase\Models\User;
 use Fleetbase\Support\Auth;
+use Fleetbase\Support\TokenRevocation;
 use Fleetbase\Support\Utils;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -46,6 +47,10 @@ class AuthenticateOnceWithBasicAuth
             return response()->error('Oops! No api credentials found with this request', 401);
         }
 
+        // Nothing a previous request left in a reused session may say a person is calling;
+        // only a personal access token found below marks this request as one.
+        Auth::markPersonalAccessToken($request, null);
+
         // Check if sanctum token
         if ($sanctumToken = $this->getSanctumToken($token)) {
             return $this->authenticateSanctumToken($sanctumToken, $request);
@@ -77,9 +82,10 @@ class AuthenticateOnceWithBasicAuth
             return $this->authenticatedWithBasic($request, 'sandbox');
         }
 
-        // Credentials don't exist
+        // Credentials don't exist. A person's token that was revoked lands here too; say why
+        // when that is known (`code`), so their app can explain the sign-out.
         if (!$apiCredential || Utils::isEmpty($apiCredential, 'company.owner')) {
-            return response()->error('Oops! The api credentials provided were not valid', 401);
+            return response()->error('Oops! The api credentials provided were not valid', 401, $apiCredential ? [] : TokenRevocation::errorData($request));
         }
 
         // Credentials have been revoked.
@@ -140,6 +146,11 @@ class AuthenticateOnceWithBasicAuth
      */
     private function authenticateSanctumToken(PersonalAccessToken $sanctumToken, ?Request $request = null)
     {
+        // A token past its expiry no longer signs anyone in.
+        if ($sanctumToken->expires_at && $sanctumToken->expires_at->isPast()) {
+            return response()->error('Oops! The api credentials provided were not valid', 401, ['code' => TokenRevocation::SESSION_EXPIRED]);
+        }
+
         if ($sanctumToken && $sanctumToken->tokenable instanceof User) {
             // Make sure company is set
             if (!Str::isUuid($sanctumToken->tokenable->company_uuid)) {
@@ -162,10 +173,18 @@ class AuthenticateOnceWithBasicAuth
                 Auth::setApiKey($sanctumToken);
             }
 
+            // The organization's credential above stands in for the person's token in the
+            // session, which on its own would make this request indistinguishable from one
+            // signed with the organization's key. Mark it as a person's token either way, so
+            // what a driver (or any person) may do is never decided by whether their
+            // organization happens to have an API key.
+            Auth::markPersonalAccessToken($request, $sanctumToken);
+
             return true;
         }
 
-        return response()->error('Oops! The api credentials provided were not valid', 401);
+        // The token's user is gone (removed from the organization): say so when known.
+        return response()->error('Oops! The api credentials provided were not valid', 401, TokenRevocation::errorData($request));
     }
 
     /**

@@ -19,6 +19,11 @@ class PushMessage
     public ?string $category       = null;
     public ?string $collapseKey    = null;
     public ?string $analyticsLabel = null;
+    /**
+     * The driver answers this push from the notification (buttons for its category). Android can
+     * only add buttons to a notification the app posts itself, so it is sent to Android as data.
+     */
+    public bool $answerable = false;
 
     public function __construct(string $title, string $body, array $data = [])
     {
@@ -70,6 +75,13 @@ class PushMessage
     public function collapseKey(?string $collapseKey): self
     {
         $this->collapseKey = $collapseKey;
+
+        return $this;
+    }
+
+    public function answerable(bool $answerable = true): self
+    {
+        $this->answerable = $answerable;
 
         return $this;
     }
@@ -139,6 +151,14 @@ class PushMessage
                 'payload' => ['aps' => $aps],
             ],
         ];
+
+        // Answered from the notification: Android gets data only and the app shows it with the category's
+        // buttons; iOS (through FCM) keeps an ordinary alert with the category.
+        if ($this->answerable && $this->category) {
+            unset($message['notification'], $message['android']['notification']);
+            $message['data']                            = array_merge($message['data'], array_filter(['title' => $this->title, 'body' => $this->body, 'category' => $this->category], fn ($value) => $value !== ''));
+            $message['apns']['payload']['aps']['alert'] = ['title' => $this->title, 'body' => $this->body];
+        }
 
         if ($this->analyticsLabel) {
             $message['fcm_options'] = ['analytics_label' => $this->analyticsLabel];

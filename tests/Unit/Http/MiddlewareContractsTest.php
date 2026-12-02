@@ -1144,6 +1144,36 @@ namespace {
             ->not->toBe($signature->invoke($middleware, $request(null, '10.0.0.6')));
     });
 
+    test('throttle requests gives each address presenting the platform token its own bucket', function () {
+        middleware_contracts_fixture([
+            'api.throttle.enabled'        => true,
+            'api.throttle.max_attempts'   => 1,
+            'api.throttle.unlimited_keys' => [],
+        ]);
+
+        $middleware = middleware_contracts_throttle();
+        $signature  = new ReflectionMethod($middleware, 'resolveRequestSignature');
+        $signature->setAccessible(true);
+        $describe = new ReflectionMethod($middleware, 'describeConsumer');
+        $describe->setAccessible(true);
+        $request = function (string $bearer, string $ip) {
+            $request = Request::create('/v1/drivers/login', 'POST', [], [], [], ['REMOTE_ADDR' => $ip]);
+            $request->headers->set('Authorization', 'Bearer ' . $bearer);
+
+            return $request;
+        };
+
+        // Every installed app sends the same token: the address tells them apart.
+        expect($signature->invoke($middleware, $request('flb_platform_shared', '10.0.0.5')))
+            ->toBe($signature->invoke($middleware, $request('flb_platform_shared', '10.0.0.5')))
+            ->not->toBe($signature->invoke($middleware, $request('flb_platform_shared', '10.0.0.6')))
+            // An API key is still one bucket wherever it is sent from.
+            ->and($signature->invoke($middleware, $request('flb_live_key', '10.0.0.5')))
+            ->toBe($signature->invoke($middleware, $request('flb_live_key', '10.0.0.6')))
+            ->and($describe->invoke($middleware, $request('flb_platform_shared', '10.0.0.5')))
+            ->toBe(['type' => 'platform', 'label' => 'Platform token', 'detail' => '10.0.0.5', 'company_uuid' => null]);
+    });
+
     test('basic auth middleware rejects requests without bearer credentials before continuing', function () {
         middleware_contracts_fixture();
 
@@ -1432,7 +1462,7 @@ namespace {
             ->and(session('user'))->toBe('sanctum-user-valid-company')
             ->and(session('api_credential'))->toBe('credential-sanctum')
             ->and(session('api_key'))->toBe('flb_live_sanctum')
-            ->and(session('is_sanctum_token'))->toBeNull();
+            ->and(session('is_sanctum_token'))->toBeTrue();
 
         session()->flush();
 
@@ -1463,6 +1493,32 @@ namespace {
             ->and($nonUserTokenResponse->getData(true))->toBe([
                 'errors' => ['Oops! The api credentials provided were not valid'],
             ]);
+    });
+
+    test('basic auth middleware refuses an expired sanctum token and says the session expired', function () {
+        $capsule = middleware_contracts_basic_auth_database();
+        session()->flush();
+        $capsule->getConnection('mysql')->table('personal_access_tokens')->insert([
+            'id' => 5, 'tokenable_type' => FleetbaseUser::class, 'tokenable_id' => 'sanctum-user-valid-company', 'name' => 'expired', 'token' => hash('sha256', 'plain-expired-token'), 'abilities' => json_encode(['*']), 'expires_at' => '2020-01-01 00:00:00', 'created_at' => '2026-07-18 00:00:00', 'updated_at' => '2026-07-18 00:00:00',
+        ]);
+
+        $continued = false;
+        $response  = (new AuthenticateOnceWithBasicAuth())->handle(
+            Request::create('/v1/orders', 'GET', [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer plain-expired-token']),
+            function () use (&$continued) {
+                $continued = true;
+
+                return new JsonResponse(['ok' => true]);
+            }
+        );
+
+        expect($continued)->toBeFalse()
+            ->and($response->getStatusCode())->toBe(401)
+            ->and($response->getData(true))->toMatchArray([
+                'errors' => ['Oops! The api credentials provided were not valid'],
+                'code'   => 'session_expired',
+            ])
+            ->and(session('user'))->toBeNull();
     });
 
     test('basic auth middleware returns the generic invalid response for unsupported auth results', function () {

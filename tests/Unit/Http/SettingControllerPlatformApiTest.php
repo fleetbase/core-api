@@ -160,6 +160,7 @@ test('platform api token status endpoint returns configured state without exposi
     expect($response->getStatusCode())->toBe(200)
         ->and($response->getData(true))->toBe([
             'configured'   => false,
+            'retrievable'  => false,
             'rotated_at'   => null,
             'last_used_at' => null,
         ])
@@ -178,6 +179,7 @@ test('rotate platform api token returns the one time token with updated status',
         ->and(strlen($payload['token']))->toBe(strlen('flb_platform_') + 64)
         ->and($payload)->toMatchArray([
             'configured'   => true,
+            'retrievable'  => true,
             'rotated_at'   => '2026-07-18T01:30:00.000000Z',
             'last_used_at' => null,
         ])
@@ -197,6 +199,7 @@ test('revoke platform api token clears token settings and does not expose the ol
     expect($response->getStatusCode())->toBe(200)
         ->and($response->getData(true))->toBe([
             'configured'   => false,
+            'retrievable'  => false,
             'rotated_at'   => null,
             'last_used_at' => null,
         ])

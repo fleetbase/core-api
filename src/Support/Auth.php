@@ -241,6 +241,57 @@ class Auth extends Authentication
         return true;
     }
 
+    /** Where the personal access token a public API request was signed with is kept on the request. */
+    public const PERSONAL_ACCESS_TOKEN_ATTRIBUTE = 'fleetbase.personal_access_token';
+
+    /**
+     * Record whether a public API request is signed with a person's own token (a driver's
+     * or customer's Sanctum token) rather than an organization's API key, or clear it.
+     *
+     * Kept on the request, which lives exactly as long as the request does, and mirrored in
+     * the session as `is_sanctum_token` for code that reads the session. The session flag
+     * alone was not reliable: when the person's organization has an API credential the
+     * session takes that credential, and `is_sanctum_token` was never set.
+     */
+    public static function markPersonalAccessToken(?Request $request, ?PersonalAccessToken $token): void
+    {
+        if ($request instanceof Request) {
+            if ($token) {
+                $request->attributes->set(static::PERSONAL_ACCESS_TOKEN_ATTRIBUTE, $token);
+            } else {
+                $request->attributes->remove(static::PERSONAL_ACCESS_TOKEN_ATTRIBUTE);
+            }
+        }
+
+        try {
+            if ($token) {
+                session(['is_sanctum_token' => true, 'personal_access_token' => $token->getKey()]);
+            } else {
+                session()->forget(['is_sanctum_token', 'personal_access_token']);
+            }
+        } catch (\Throwable $e) {
+            // No session on this request; the request attribute is what is read.
+        }
+    }
+
+    /**
+     * The personal access token this public API request is signed with, or null when it is
+     * signed with an organization's API key (or not authenticated on the public API at all).
+     */
+    public static function personalAccessToken(?Request $request = null): ?PersonalAccessToken
+    {
+        $request = $request ?? request();
+        $token   = $request instanceof Request ? $request->attributes->get(static::PERSONAL_ACCESS_TOKEN_ATTRIBUTE) : null;
+
+        return $token instanceof PersonalAccessToken ? $token : null;
+    }
+
+    /** Whether this public API request is signed with a person's own token rather than an organization's API key. */
+    public static function isPersonalAccessTokenRequest(?Request $request = null): bool
+    {
+        return static::personalAccessToken($request) !== null;
+    }
+
     /**
      * Get the current api key.
      */
