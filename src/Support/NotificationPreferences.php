@@ -70,9 +70,9 @@ class NotificationPreferences
             }
         }
 
-        $meta                    = (array) $user->meta;
+        $meta                   = (array) $user->meta;
         $meta[static::META_KEY] = $preferences;
-        $user->meta              = $meta;
+        $user->meta             = $meta;
         $user->saveQuietly();
 
         return $preferences;
