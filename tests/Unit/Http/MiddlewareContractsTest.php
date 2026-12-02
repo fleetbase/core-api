@@ -1462,7 +1462,7 @@ namespace {
             ->and(session('user'))->toBe('sanctum-user-valid-company')
             ->and(session('api_credential'))->toBe('credential-sanctum')
             ->and(session('api_key'))->toBe('flb_live_sanctum')
-            ->and(session('is_sanctum_token'))->toBeNull();
+            ->and(session('is_sanctum_token'))->toBeTrue();
 
         session()->flush();
 

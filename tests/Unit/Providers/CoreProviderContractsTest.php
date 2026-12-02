@@ -608,6 +608,8 @@ namespace {
                 Fleetbase\Http\Middleware\AuthenticateApiOrPlatformToken::class,
                 Illuminate\Routing\Middleware\SubstituteBindings::class,
                 LogApiRequests::class,
+                Fleetbase\Http\Middleware\GatePersonalAccessToken::class,
+                Fleetbase\Http\Middleware\IdempotentRequest::class,
             ])
             ->and($provider->commands)->toContain(
                 Fleetbase\Console\Commands\Recovery::class,

@@ -175,6 +175,7 @@ test('platform api rotates validates reports and revokes platform tokens', funct
     expect(PlatformApi::isConfigured())->toBeFalse()
         ->and(PlatformApi::status())->toBe([
             'configured'   => false,
+            'retrievable'  => false,
             'rotated_at'   => null,
             'last_used_at' => null,
         ]);
@@ -191,6 +192,7 @@ test('platform api rotates validates reports and revokes platform tokens', funct
         ->and(PlatformApi::validateToken(null))->toBeFalse()
         ->and(PlatformApi::status())->toBe([
             'configured'   => true,
+            'retrievable'  => true,
             'rotated_at'   => '2026-07-17T10:00:00.000000Z',
             'last_used_at' => null,
         ]);
@@ -208,6 +210,7 @@ test('platform api rotates validates reports and revokes platform tokens', funct
         ->and(PlatformApi::validateToken($token))->toBeFalse()
         ->and(PlatformApi::status())->toBe([
             'configured'   => false,
+            'retrievable'  => false,
             'rotated_at'   => null,
             'last_used_at' => null,
         ]);
