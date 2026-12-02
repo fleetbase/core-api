@@ -79,7 +79,9 @@ class ChatMessageReceived extends Notification implements ShouldQueue
         $this->chatMessage     = $chatMessage;
         $this->chatRecipient   = $chatRecipient;
         $this->title           = 'Message from ' . $chatMessage->sender->user->name;
-        $this->message         = $chatMessage->content;
+        // A photo, voice note or file sent on its own has no text; the push still needs a body
+        $content               = trim((string) ($chatMessage->content ?? ''));
+        $this->message         = $content !== '' ? $content : 'Sent an attachment';
         $this->data            = [
             'id'        => $chatMessage->public_id,
             'type'      => 'chat_message_received',
