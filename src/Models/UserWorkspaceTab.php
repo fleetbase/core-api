@@ -14,6 +14,7 @@ use Illuminate\Support\Str;
  *
  * @property string                          $uuid
  * @property string                          $workspace_uuid
+ * @property string                          $client_id      the id the console gave the tab, kept as sent
  * @property string                          $url
  * @property string|null                     $route
  * @property array|null                      $models
@@ -21,6 +22,8 @@ use Illuminate\Support\Str;
  * @property string|null                     $title
  * @property string|null                     $module
  * @property string|null                     $color
+ * @property mixed                           $badge
+ * @property array|null                      $status
  * @property bool                            $pinned
  * @property array|null                      $parked
  * @property array|null                      $scroll
@@ -33,11 +36,13 @@ class UserWorkspaceTab extends EloquentModel
 {
     protected $table = 'user_workspace_tabs';
 
-    protected $fillable = ['uuid', 'workspace_uuid', 'url', 'route', 'models', 'query', 'title', 'module', 'color', 'pinned', 'parked', 'scroll', 'sort', 'last_active_at'];
+    protected $fillable = ['uuid', 'workspace_uuid', 'client_id', 'url', 'route', 'models', 'query', 'title', 'module', 'color', 'badge', 'status', 'pinned', 'parked', 'scroll', 'sort', 'last_active_at'];
 
     protected $casts = [
         'models'         => 'array',
         'query'          => 'array',
+        'badge'          => 'json',
+        'status'         => 'array',
         'pinned'         => 'boolean',
         'parked'         => 'array',
         'scroll'         => 'array',
@@ -71,7 +76,8 @@ class UserWorkspaceTab extends EloquentModel
     public function toClientArray(): array
     {
         return [
-            'id'             => $this->uuid,
+            'id'             => $this->client_id,
+            'uuid'           => $this->uuid,
             'workspace_id'   => $this->workspace_uuid,
             'url'            => $this->url,
             'route'          => $this->route,
@@ -80,6 +86,8 @@ class UserWorkspaceTab extends EloquentModel
             'title'          => $this->title,
             'module'         => $this->module,
             'color'          => $this->color,
+            'badge'          => $this->badge,
+            'status'         => $this->status,
             'pinned'         => (bool) $this->pinned,
             'parked'         => $this->parked ?? [],
             'scroll'         => $this->scroll ?? (object) [],

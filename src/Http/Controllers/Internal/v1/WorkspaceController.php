@@ -19,11 +19,13 @@ use Illuminate\Support\Str;
  *
  *   GET    workspaces                {workspaces: [...]}, creating the default workspace on first use
  *   GET    workspaces/{id}           {workspace}
- *   POST   workspaces                {name, sort?, meta?, is_default?, is_active?, tabs?}
+ *   POST   workspaces                {name, sort?, meta?, is_default?, is_active?, tabs?, active_tab_id?}
  *   PATCH  workspaces/{id}           {name?, sort?, meta?, is_default?}
  *   DELETE workspaces/{id}           {status, workspaces}; the last workspace cannot be deleted
- *   PUT    workspaces/{id}/tabs      {tabs: [...]}, the whole ordered list (at most 12)
- *   PATCH  workspaces/{id}/activate  {tab?}: make it the active workspace (and that tab its active tab)
+ *   PUT    workspaces/{id}/tabs      {tabs: [...], active_tab_id?}, the whole ordered list (at most 12)
+ *   PATCH  workspaces/{id}/activate  {tab? | active_tab_id?}: make it the active workspace (and that tab its active tab)
+ *
+ * A tab's `id` is the console's own id for it, stored as sent.
  *
  * Errors are `{errors: [...]}` with 401 (no session), 404 (not yours) or 422 (invalid).
  */
@@ -85,7 +87,7 @@ class WorkspaceController extends Controller
             'meta'       => 'sometimes|nullable|array',
             'is_default' => 'sometimes|boolean',
             'is_active'  => 'sometimes|boolean',
-            ...$this->tabRules('sometimes'),
+            ...$this->tabRules('sometimes', $request->all()),
         ]);
         if ($errors) {
             return $errors;
@@ -120,7 +122,7 @@ class WorkspaceController extends Controller
             ]);
 
             if ($request->has('tabs')) {
-                $this->syncTabs($workspace, $request->input('tabs', []));
+                $this->syncTabs($workspace, $request->input('tabs', []), $request);
             }
 
             return $workspace;
@@ -214,12 +216,12 @@ class WorkspaceController extends Controller
             return $this->notFound();
         }
 
-        $errors = $this->invalid($request->all(), $this->tabRules('present'));
+        $errors = $this->invalid($request->all(), $this->tabRules('present', $request->all()));
         if ($errors) {
             return $errors;
         }
 
-        $workspace->getConnection()->transaction(fn () => $this->syncTabs($workspace, $request->input('tabs', [])));
+        $workspace->getConnection()->transaction(fn () => $this->syncTabs($workspace, $request->input('tabs', []), $request));
 
         return response()->json(['workspace' => $workspace->refresh()->toClientArray()]);
     }
@@ -235,14 +237,18 @@ class WorkspaceController extends Controller
             return $this->notFound();
         }
 
-        $errors = $this->invalid($request->all(), ['tab' => 'sometimes|nullable|string|max:64']);
+        $errors = $this->invalid($request->all(), [
+            'tab'           => 'sometimes|nullable|string|max:64',
+            'active_tab_id' => 'sometimes|nullable|string|max:64',
+        ]);
         if ($errors) {
             return $errors;
         }
 
-        $tab = null;
-        if ($request->filled('tab')) {
-            $tab = UserWorkspaceTab::where('workspace_uuid', $workspace->uuid)->where('uuid', strtolower($request->input('tab')))->first();
+        $tab   = null;
+        $tabId = $request->input('tab') ?? $request->input('active_tab_id');
+        if (is_string($tabId) && $tabId !== '') {
+            $tab = UserWorkspaceTab::where('workspace_uuid', $workspace->uuid)->where('client_id', $tabId)->first();
             if (!$tab) {
                 return response()->error('That tab is not in this workspace.', 422);
             }
@@ -252,30 +258,33 @@ class WorkspaceController extends Controller
             $now = Carbon::now();
 
             UserWorkspace::ownedBy(...$owner)->where('uuid', '!=', $workspace->uuid)->update(['is_active' => false]);
-            $workspace->forceFill(['is_active' => true, 'last_active_at' => $now])->save();
-            $tab?->forceFill(['last_active_at' => $now])->save();
+            $workspace->forceFill(['is_active' => true, 'last_active_at' => $now]);
+            if ($tab) {
+                $workspace->active_tab_id = $tab->client_id;
+                $tab->forceFill(['last_active_at' => $now])->save();
+            }
+            $workspace->save();
         });
 
         return response()->json(['workspace' => $workspace->refresh()->toClientArray()]);
     }
 
     /**
-     * Replace a workspace's tabs with this ordered list. A tab whose `id` is already one of
-     * this workspace's tabs keeps its row; any other tab gets a new row, under the client's
-     * `id` when that is a uuid no other tab uses. Tabs left out are deleted.
-     */
-    /**
+     * Replace a workspace's tabs with this ordered list. Each tab's `id` is the console's own
+     * id for it, stored as sent: a tab with an id already in this workspace keeps its row, any
+     * other tab gets a new one (and, without an id, the new row's uuid as its id). Tabs left out
+     * are deleted. `active_tab_id`, when the input has it, must name a tab in the list; a kept
+     * active tab id that is no longer in the list is cleared.
+     *
      * @param array<int, array<string, mixed>> $tabs
      */
-    protected function syncTabs(UserWorkspace $workspace, array $tabs): UserWorkspace
+    protected function syncTabs(UserWorkspace $workspace, array $tabs, Request $request): UserWorkspace
     {
-        $existing = UserWorkspaceTab::where('workspace_uuid', $workspace->uuid)->get()->keyBy('uuid');
-        $proposed = collect($tabs)->pluck('id')->filter(fn ($id) => is_string($id) && Str::isUuid($id))->map(fn ($id) => strtolower($id));
-        $taken    = UserWorkspaceTab::whereIn('uuid', $proposed->all())->where('workspace_uuid', '!=', $workspace->uuid)->pluck('uuid')->all();
+        $existing = UserWorkspaceTab::where('workspace_uuid', $workspace->uuid)->get()->keyBy('client_id');
         $kept     = [];
 
         foreach (array_values($tabs) as $index => $input) {
-            $id         = is_string($input['id'] ?? null) && Str::isUuid($input['id']) ? strtolower($input['id']) : null;
+            $clientId   = isset($input['id']) && $input['id'] !== '' ? (string) $input['id'] : null;
             $attributes = [
                 'url'    => $input['url'],
                 'route'  => $input['route'] ?? null,
@@ -284,6 +293,8 @@ class WorkspaceController extends Controller
                 'title'  => $input['title'] ?? null,
                 'module' => $input['module'] ?? null,
                 'color'  => $input['color'] ?? null,
+                'badge'  => $input['badge'] ?? null,
+                'status' => $input['status'] ?? null,
                 'pinned' => (bool) ($input['pinned'] ?? false),
                 'parked' => $input['parked'] ?? null,
                 'scroll' => $input['scroll'] ?? null,
@@ -293,22 +304,21 @@ class WorkspaceController extends Controller
                 $attributes['last_active_at'] = $input['last_active_at'] ? Carbon::parse($input['last_active_at']) : null;
             }
 
-            if ($id && $existing->has($id) && !isset($kept[$id])) {
-                $existing->get($id)->fill($attributes)->save();
-                $kept[$id] = true;
-                continue;
+            $tab = $clientId !== null ? $existing->get($clientId) : null;
+            if (!$tab) {
+                $tab                 = new UserWorkspaceTab(['workspace_uuid' => $workspace->uuid]);
+                $tab->uuid           = (string) Str::uuid();
+                $tab->client_id      = $clientId ?? $tab->uuid;
             }
 
-            $usable = $id && !isset($kept[$id]) && !$existing->has($id) && !in_array($id, $taken, true);
-            $tab    = UserWorkspaceTab::create([
-                ...$attributes,
-                'uuid'           => $usable ? $id : null,
-                'workspace_uuid' => $workspace->uuid,
-            ]);
-            $kept[$tab->uuid] = true;
+            $tab->fill($attributes)->save();
+            $kept[$tab->client_id] = true;
         }
 
-        UserWorkspaceTab::where('workspace_uuid', $workspace->uuid)->whereNotIn('uuid', array_keys($kept) ?: [''])->delete();
+        UserWorkspaceTab::where('workspace_uuid', $workspace->uuid)->whereNotIn('client_id', array_keys($kept) ?: [''])->delete();
+
+        $active                   = $request->has('active_tab_id') ? $request->input('active_tab_id') : $workspace->active_tab_id;
+        $workspace->active_tab_id = is_string($active) && isset($kept[$active]) ? $active : null;
         $workspace->touch();
 
         return $workspace;
@@ -361,11 +371,13 @@ class WorkspaceController extends Controller
     }
 
     /**
-     * The validation rules for a `tabs` list.
+     * The validation rules for a `tabs` list (and the `active_tab_id` that must be in it).
+     *
+     * @param array<string, mixed> $input
      *
      * @return array<string, mixed>
      */
-    protected function tabRules(string $presence): array
+    protected function tabRules(string $presence, array $input): array
     {
         return [
             'tabs'                  => $presence . '|array|max:' . static::MAX_TABS,
@@ -374,7 +386,13 @@ class WorkspaceController extends Controller
                     $fail('A tab can hold at most ' . (static::MAX_TAB_BYTES / 1024) . ' KB of state.');
                 }
             }],
-            'tabs.*.id'             => 'sometimes|nullable|string|max:64',
+            'tabs.*.id'             => 'sometimes|nullable|string|max:64|distinct:strict',
+            'active_tab_id'         => ['sometimes', 'nullable', 'string', 'max:64', function (string $attribute, mixed $value, \Closure $fail) use ($input) {
+                $ids = array_column(array_filter((array) ($input['tabs'] ?? []), 'is_array'), 'id');
+                if ($value !== null && !in_array($value, $ids, true)) {
+                    $fail('The active tab is not in this tab list.');
+                }
+            }],
             'tabs.*.url'            => 'required|string|max:2048',
             'tabs.*.route'          => 'sometimes|nullable|string|max:255',
             'tabs.*.models'         => 'sometimes|nullable|array|max:16',
@@ -382,6 +400,8 @@ class WorkspaceController extends Controller
             'tabs.*.title'          => 'sometimes|nullable|string|max:255',
             'tabs.*.module'         => 'sometimes|nullable|string|max:64',
             'tabs.*.color'          => 'sometimes|nullable|string|max:32',
+            'tabs.*.badge'          => 'sometimes|nullable',
+            'tabs.*.status'         => 'sometimes|nullable|array',
             'tabs.*.pinned'         => 'sometimes|boolean',
             'tabs.*.parked'         => 'sometimes|nullable|array',
             'tabs.*.scroll'         => 'sometimes|nullable|array',

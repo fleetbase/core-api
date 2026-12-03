@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string                                                          $name
  * @property bool                                                            $is_default
  * @property bool                                                            $is_active
+ * @property string|null                                                     $active_tab_id
  * @property int                                                             $sort
  * @property array|null                                                      $meta
  * @property \Illuminate\Support\Carbon|null                                 $last_active_at
@@ -35,7 +36,7 @@ class UserWorkspace extends Model
 
     protected $publicIdType = 'workspace';
 
-    protected $fillable = ['company_uuid', 'user_uuid', 'name', 'is_default', 'is_active', 'sort', 'meta', 'last_active_at'];
+    protected $fillable = ['company_uuid', 'user_uuid', 'name', 'is_default', 'is_active', 'active_tab_id', 'sort', 'meta', 'last_active_at'];
 
     protected $casts = [
         'is_default'     => 'boolean',
@@ -83,6 +84,7 @@ class UserWorkspace extends Model
             'name'           => $this->name,
             'is_default'     => (bool) $this->is_default,
             'is_active'      => (bool) $this->is_active,
+            'active_tab_id'  => $this->active_tab_id,
             'sort'           => (int) $this->sort,
             'meta'           => $this->meta ?? (object) [],
             'last_active_at' => $this->last_active_at,

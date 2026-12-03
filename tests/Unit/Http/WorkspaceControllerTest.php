@@ -200,18 +200,20 @@ describe('isolation', function () {
             ->and(workspace_body($controller->show('nothing', workspace_request()))['errors'])->toBe(['Workspace not found.']);
     });
 
-    it('does not let a tab id from someone else\'s workspace move into mine', function () {
+    it('keeps the same tab id in two workspaces as two separate tabs', function () {
         workspace_database();
         $controller = new WorkspaceController();
         $theirs     = workspace_default($controller, 'user-b');
-        $tabs       = workspace_body($controller->replaceTabs($theirs['id'], workspace_request('user-b', 'company-a', ['tabs' => workspace_tabs(1)], 'PUT')))['workspace']['tabs'];
+        $controller->replaceTabs($theirs['id'], workspace_request('user-b', 'company-a', ['tabs' => [['id' => 'tab-1', 'url' => '/theirs']]], 'PUT'));
 
         $mine  = workspace_default($controller);
-        $saved = workspace_body($controller->replaceTabs($mine['id'], workspace_request(input: ['tabs' => [['id' => $tabs[0]['id'], 'url' => '/mine']]], method: 'PUT')))['workspace']['tabs'];
+        $saved = workspace_body($controller->replaceTabs($mine['id'], workspace_request(input: ['tabs' => [['id' => 'tab-1', 'url' => '/mine']]], method: 'PUT')))['workspace']['tabs'];
+        workspace_body($controller->replaceTabs($mine['id'], workspace_request(input: ['tabs' => []], method: 'PUT')));
 
-        expect($saved[0]['id'])->not->toBe($tabs[0]['id'])
-            ->and(UserWorkspaceTab::where('uuid', $tabs[0]['id'])->value('url'))->toBe('/fleet-ops/orders/tab-1')
-            ->and(UserWorkspaceTab::where('uuid', $tabs[0]['id'])->value('workspace_uuid'))->toBe($theirs['id']);
+        expect($saved[0]['id'])->toBe('tab-1')
+            ->and($saved[0]['workspace_id'])->toBe($mine['id'])
+            ->and(UserWorkspaceTab::where('client_id', 'tab-1')->pluck('url')->all())->toBe(['/theirs'])
+            ->and(UserWorkspaceTab::where('client_id', 'tab-1')->value('workspace_uuid'))->toBe($theirs['id']);
     });
 
     it('activates and moves the default within the user\'s own workspaces only', function () {
@@ -385,10 +387,10 @@ describe('syncing tabs', function () {
             ->and($second[0]['title'])->toBe('People')
             ->and($second[2]['id'])->toBe($clientId)
             ->and($second[2]['created_at'])->toBe($first[0]['created_at'])
-            ->and(UserWorkspaceTab::where('uuid', $first[1]['id'])->exists())->toBeFalse()
+            ->and(UserWorkspaceTab::where('client_id', $first[1]['id'])->exists())->toBeFalse()
             ->and(UserWorkspaceTab::count())->toBe(3);
 
-        expect(UserWorkspaceTab::where('uuid', $clientId)->first()->workspace->uuid)->toBe($workspace['id']);
+        expect(UserWorkspaceTab::where('client_id', $clientId)->first()->workspace->uuid)->toBe($workspace['id']);
 
         $cleared = workspace_body($controller->replaceTabs($workspace['id'], workspace_request(input: ['tabs' => []], method: 'PUT')))['workspace'];
         expect($cleared['tabs'])->toBe([])
@@ -408,31 +410,70 @@ describe('syncing tabs', function () {
             ->and($cleared['last_active_at'])->toBeNull();
     });
 
-    it('gives a repeated or malformed id a new tab', function () {
+    it('stores the console\'s tab ids as sent, and gives a tab without one its uuid', function () {
         workspace_database();
         $controller = new WorkspaceController();
         $workspace  = workspace_default($controller);
-        $id         = (string) Str::uuid();
 
         $tabs = workspace_body($controller->replaceTabs($workspace['id'], workspace_request(input: ['tabs' => [
-            ['id' => strtoupper($id), 'url' => '/a'],
-            ['id' => $id, 'url' => '/b'],
-            ['id' => 'local-1', 'url' => '/c'],
+            ['id' => 'Tab-ABC', 'url' => '/a'],
+            ['id'  => 'local-1', 'url' => '/b', 'badge' => 3, 'status' => ['tone' => 'warn', 'text' => 'Late']],
+            ['url' => '/c'],
+            ['id'  => '', 'url' => '/d'],
         ]], method: 'PUT')))['workspace']['tabs'];
 
-        expect($tabs[0]['id'])->toBe($id)
-            ->and(collect($tabs)->pluck('id')->unique())->toHaveCount(3)
-            ->and(Str::isUuid($tabs[2]['id']))->toBeTrue();
+        expect(array_slice(array_column($tabs, 'id'), 0, 2))->toBe(['Tab-ABC', 'local-1'])
+            ->and($tabs[2]['id'])->toBe($tabs[2]['uuid'])
+            ->and(Str::isUuid($tabs[2]['id']))->toBeTrue()
+            ->and($tabs[3]['id'])->toBe($tabs[3]['uuid'])
+            ->and($tabs[0]['uuid'])->not->toBe('Tab-ABC')
+            ->and($tabs[1])->toMatchArray(['badge' => 3, 'status' => ['tone' => 'warn', 'text' => 'Late']])
+            ->and($tabs[0])->toMatchArray(['badge' => null, 'status' => null]);
 
-        // The same id twice on a later sync: the existing row is kept once.
+        // A server-given id is kept on the next sync like any other.
         $again = workspace_body($controller->replaceTabs($workspace['id'], workspace_request(input: ['tabs' => [
-            ['id' => $id, 'url' => '/a'],
-            ['id' => $id, 'url' => '/a-copy'],
+            ['id' => $tabs[2]['id'], 'url' => '/c', 'badge' => 'new'],
         ]], method: 'PUT')))['workspace']['tabs'];
 
-        expect($again[0]['id'])->toBe($id)
-            ->and($again[1]['id'])->not->toBe($id)
-            ->and(array_column($again, 'url'))->toBe(['/a', '/a-copy']);
+        expect($again[0])->toMatchArray(['id' => $tabs[2]['id'], 'uuid' => $tabs[2]['uuid'], 'badge' => 'new'])
+            ->and(UserWorkspaceTab::count())->toBe(1);
+    });
+
+    it('refuses the same tab id twice in one list', function () {
+        workspace_database();
+        $controller = new WorkspaceController();
+        $workspace  = workspace_default($controller);
+
+        $response = $controller->replaceTabs($workspace['id'], workspace_request(input: ['tabs' => [['id' => 'a', 'url' => '/a'], ['id' => 'a', 'url' => '/b']]], method: 'PUT'));
+
+        expect($response->getStatusCode())->toBe(422)
+            ->and(UserWorkspaceTab::count())->toBe(0);
+    });
+
+    it('records the active tab with the list, and clears it when the tab goes', function () {
+        workspace_database();
+        $controller = new WorkspaceController();
+        $workspace  = workspace_default($controller);
+        $put        = fn (array $input) => $controller->replaceTabs($workspace['id'], workspace_request(input: $input, method: 'PUT'));
+
+        $set = workspace_body($put(['tabs' => [['id' => 'a', 'url' => '/a'], ['id' => 'b', 'url' => '/b']], 'active_tab_id' => 'b']))['workspace'];
+        expect($set['active_tab_id'])->toBe('b');
+
+        // Not mentioned: kept while the tab stays.
+        expect(workspace_body($put(['tabs' => [['id' => 'b', 'url' => '/b'], ['id' => 'c', 'url' => '/c']]]))['workspace']['active_tab_id'])->toBe('b')
+            // Not mentioned and the tab is gone: cleared.
+            ->and(workspace_body($put(['tabs' => [['id' => 'c', 'url' => '/c']]]))['workspace']['active_tab_id'])->toBeNull()
+            // Explicitly cleared.
+            ->and(workspace_body($put(['tabs' => [['id' => 'c', 'url' => '/c']], 'active_tab_id' => 'c']))['workspace']['active_tab_id'])->toBe('c')
+            ->and(workspace_body($put(['tabs' => [['id' => 'c', 'url' => '/c']], 'active_tab_id' => null]))['workspace']['active_tab_id'])->toBeNull();
+
+        $missing = $put(['tabs' => [['id' => 'c', 'url' => '/c']], 'active_tab_id' => 'zzz']);
+        expect($missing->getStatusCode())->toBe(422)
+            ->and(workspace_body($missing)['errors'])->toBe(['The active tab is not in this tab list.']);
+
+        // A new workspace can come with its active tab.
+        $created = workspace_body($controller->store(workspace_request(input: ['name' => 'New', 'tabs' => [['id' => 'x', 'url' => '/x']], 'active_tab_id' => 'x'], method: 'POST')))['workspace'];
+        expect($created['active_tab_id'])->toBe('x');
     });
 
     it('caps a workspace at 12 tabs and leaves it unchanged when over', function () {
@@ -490,11 +531,17 @@ describe('activating a workspace', function () {
             ->and($active['last_active_at'])->not->toBeNull()
             ->and($active['tabs'][1]['last_active_at'])->not->toBeNull()
             ->and($active['tabs'][0]['last_active_at'])->toBeNull()
+            ->and($active['active_tab_id'])->toBe($other['tabs'][1]['id'])
             ->and(array_column($all, 'is_active'))->toBe([false, true]);
+
+        // `active_tab_id` works as the key too.
+        $alias = workspace_body($controller->activate($other['id'], workspace_request(input: ['active_tab_id' => $other['tabs'][0]['id']], method: 'PATCH')))['workspace'];
+        expect($alias['active_tab_id'])->toBe($other['tabs'][0]['id']);
 
         // Without a tab, only the workspace changes.
         $back = workspace_body($controller->activate($default['id'], workspace_request(method: 'PATCH')))['workspace'];
         expect($back['is_active'])->toBeTrue()
+            ->and($back['active_tab_id'])->toBeNull()
             ->and(UserWorkspace::where('is_active', true)->pluck('uuid')->all())->toBe([$default['id']]);
     });
 
@@ -521,8 +568,8 @@ test('the migration can be rolled back', function () {
 
     // Running it again over existing tables is harmless.
     $migration->up();
-    expect($schema->hasColumns('user_workspaces', ['uuid', 'public_id', 'company_uuid', 'user_uuid', 'name', 'is_default', 'is_active', 'sort', 'meta', 'last_active_at', 'deleted_at']))->toBeTrue()
-        ->and($schema->hasColumns('user_workspace_tabs', ['uuid', 'workspace_uuid', 'url', 'route', 'models', 'query', 'title', 'module', 'color', 'pinned', 'parked', 'scroll', 'sort', 'last_active_at']))->toBeTrue();
+    expect($schema->hasColumns('user_workspaces', ['uuid', 'public_id', 'company_uuid', 'user_uuid', 'name', 'is_default', 'is_active', 'active_tab_id', 'sort', 'meta', 'last_active_at', 'deleted_at']))->toBeTrue()
+        ->and($schema->hasColumns('user_workspace_tabs', ['uuid', 'workspace_uuid', 'client_id', 'url', 'route', 'models', 'query', 'title', 'module', 'color', 'badge', 'status', 'pinned', 'parked', 'scroll', 'sort', 'last_active_at']))->toBeTrue();
 
     $migration->down();
     expect($schema->hasTable('user_workspaces'))->toBeFalse()
