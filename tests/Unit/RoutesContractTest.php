@@ -449,4 +449,31 @@ namespace {
                 ->and($route['middleware'])->toContain('fleetbase.protected');
         }
     });
+
+    test('route file exposes workspace tabs and dock role defaults as protected routes', function () {
+        $routes = routes_contract_rows(routes_contract_router());
+
+        $expected = [
+            ['GET', 'int/v1/workspaces', 'WorkspaceController@index'],
+            ['POST', 'int/v1/workspaces', 'WorkspaceController@store'],
+            ['GET', 'int/v1/workspaces/{id}', 'WorkspaceController@show'],
+            ['PATCH', 'int/v1/workspaces/{id}', 'WorkspaceController@update'],
+            ['PUT', 'int/v1/workspaces/{id}', 'WorkspaceController@update'],
+            ['DELETE', 'int/v1/workspaces/{id}', 'WorkspaceController@destroy'],
+            ['PUT', 'int/v1/workspaces/{id}/tabs', 'WorkspaceController@replaceTabs'],
+            ['PATCH', 'int/v1/workspaces/{id}/activate', 'WorkspaceController@activate'],
+            ['GET', 'int/v1/dock-defaults', 'DockRoleDefaultController@index'],
+            ['GET', 'int/v1/dock-defaults/{role}', 'DockRoleDefaultController@show'],
+            ['PUT', 'int/v1/dock-defaults/{role}', 'DockRoleDefaultController@update'],
+            ['DELETE', 'int/v1/dock-defaults/{role}', 'DockRoleDefaultController@destroy'],
+        ];
+
+        foreach ($expected as [$method, $uri, $action]) {
+            $route = routes_contract_find($routes, $method, $uri);
+
+            expect($route)->not->toBeNull()
+                ->and($route['action'])->toBe('Fleetbase\\Http\\Controllers\\Internal\\v1\\' . $action)
+                ->and($route['middleware'])->toContain('fleetbase.protected');
+        }
+    });
 }

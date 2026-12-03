@@ -245,6 +245,22 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                 // App Review access for whatever an extension registered (stores, Navigator, ...).
                                 $router->get('review-access/{type}/{id}', 'ReviewAccessController@show');
                                 $router->put('review-access/{type}/{id}', 'ReviewAccessController@update');
+                                // Canvas shell: the user's workspace tabs, and the dock's defaults per role.
+                                $router->group(['prefix' => 'workspaces'], function ($router) {
+                                    $router->get('/', 'WorkspaceController@index');
+                                    $router->post('/', 'WorkspaceController@store');
+                                    $router->get('{id}', 'WorkspaceController@show');
+                                    $router->match(['PATCH', 'PUT'], '{id}', 'WorkspaceController@update');
+                                    $router->delete('{id}', 'WorkspaceController@destroy');
+                                    $router->put('{id}/tabs', 'WorkspaceController@replaceTabs');
+                                    $router->patch('{id}/activate', 'WorkspaceController@activate');
+                                });
+                                $router->group(['prefix' => 'dock-defaults'], function ($router) {
+                                    $router->get('/', 'DockRoleDefaultController@index');
+                                    $router->get('{role}', 'DockRoleDefaultController@show');
+                                    $router->put('{role}', 'DockRoleDefaultController@update');
+                                    $router->delete('{role}', 'DockRoleDefaultController@destroy');
+                                });
                                 // "Continue with Fleetbase": the console's consent screen, Connected apps,
                                 // and Admin → OAuth Apps (AdminRequest checks for a system admin).
                                 $router->group(['prefix' => 'oauth-server'], function ($router) {
