@@ -47,6 +47,7 @@ function workspace_database(): Capsule
     Facade::clearResolvedInstance('db.schema');
 
     (require __DIR__ . '/../../../migrations/2026_12_03_000001_create_user_workspaces_tables.php')->up();
+    (require __DIR__ . '/../../../migrations/2026_12_05_000001_add_split_to_user_workspace_tabs.php')->up();
 
     return $capsule;
 }
@@ -397,6 +398,26 @@ describe('syncing tabs', function () {
             ->and(UserWorkspaceTab::count())->toBe(0);
     });
 
+    it('keeps a tab\'s split view, and refuses a split without a URL', function () {
+        workspace_database();
+        $controller = new WorkspaceController();
+        $workspace  = workspace_default($controller);
+        $split      = ['url' => '/fleet-ops/scheduler', 'title' => 'Scheduler', 'ratio' => 0.6, 'focus' => 'main'];
+
+        $tabs = workspace_body($controller->replaceTabs($workspace['id'], workspace_request(input: ['tabs' => [
+            ['url' => '/fleet-ops', 'title' => 'Orders · Map', 'split' => $split],
+            ['url' => '/iam/users'],
+        ]], method: 'PUT')))['workspace']['tabs'];
+
+        expect($tabs[0]['split'])->toBe($split)
+            ->and($tabs[1]['split'])->toBeNull();
+
+        $bad = $controller->replaceTabs($workspace['id'], workspace_request(input: ['tabs' => [
+            ['url' => '/fleet-ops', 'split' => ['title' => 'No URL']],
+        ]], method: 'PUT'));
+        expect($bad->getStatusCode())->toBe(422);
+    });
+
     it('keeps a tab\'s activity time unless the sync sets it', function () {
         workspace_database();
         $controller = new WorkspaceController();
@@ -574,4 +595,22 @@ test('the migration can be rolled back', function () {
     $migration->down();
     expect($schema->hasTable('user_workspaces'))->toBeFalse()
         ->and($schema->hasTable('user_workspace_tabs'))->toBeFalse();
+});
+
+test('the split migration adds and drops its column, and runs twice harmlessly', function () {
+    $capsule   = workspace_database();
+    $migration = require __DIR__ . '/../../../migrations/2026_12_05_000001_add_split_to_user_workspace_tabs.php';
+    $schema    = $capsule->getConnection('mysql')->getSchemaBuilder();
+
+    $migration->up();
+    expect($schema->hasColumn('user_workspace_tabs', 'split'))->toBeTrue();
+
+    $migration->down();
+    expect($schema->hasColumn('user_workspace_tabs', 'split'))->toBeFalse();
+    $migration->down();
+
+    $schema->drop('user_workspace_tabs');
+    $migration->up();
+    $migration->down();
+    expect($schema->hasTable('user_workspace_tabs'))->toBeFalse('without the table it does nothing');
 });

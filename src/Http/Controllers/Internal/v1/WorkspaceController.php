@@ -298,6 +298,7 @@ class WorkspaceController extends Controller
                 'pinned' => (bool) ($input['pinned'] ?? false),
                 'parked' => $input['parked'] ?? null,
                 'scroll' => $input['scroll'] ?? null,
+                'split'  => $input['split'] ?? null,
                 'sort'   => $index,
             ];
             if (array_key_exists('last_active_at', $input)) {
@@ -405,6 +406,8 @@ class WorkspaceController extends Controller
             'tabs.*.pinned'         => 'sometimes|boolean',
             'tabs.*.parked'         => 'sometimes|nullable|array',
             'tabs.*.scroll'         => 'sometimes|nullable|array',
+            'tabs.*.split'          => 'sometimes|nullable|array',
+            'tabs.*.split.url'      => 'required_with:tabs.*.split|string|max:2048',
             'tabs.*.last_active_at' => 'sometimes|nullable|date',
         ];
     }
