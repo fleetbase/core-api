@@ -23,19 +23,17 @@ class PushNotification
      */
     public static function createApnMessage(string $title, string $body, array $data = [], ?string $action = null, ?string $category = null): ApnMessage
     {
-        $client     = static::getApnClient();
-        $message    = ApnMessage::create()
-            ->badge(1)
-            ->title($title)
-            ->body($body);
-
-        foreach ($data as $key => $value) {
-            $message->custom($key, $value);
-        }
+        $client = static::getApnClient();
+        $custom = $data;
 
         if ($action) {
-            $message->action($action, $data);
+            $custom['action'] = ['action' => $action, 'params' => $data];
         }
+
+        // Title, body, custom data and badge go in through create(), which is the same in
+        // laravel-notification-channels/apn 5 and 6. The setters are not: 6 removed action()
+        // and changed custom($key, $value) to custom(array $custom).
+        $message = ApnMessage::create($title, $body, $custom, 1);
 
         if ($category) {
             $message->category($category);
