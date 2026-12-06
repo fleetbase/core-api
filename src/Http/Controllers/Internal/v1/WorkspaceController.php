@@ -299,6 +299,7 @@ class WorkspaceController extends Controller
                 'parked' => $input['parked'] ?? null,
                 'scroll' => $input['scroll'] ?? null,
                 'split'  => $input['split'] ?? null,
+                'window' => $input['window'] ?? null,
                 'sort'   => $index,
             ];
             if (array_key_exists('last_active_at', $input)) {
@@ -394,21 +395,24 @@ class WorkspaceController extends Controller
                     $fail('The active tab is not in this tab list.');
                 }
             }],
-            'tabs.*.url'            => 'required|string|max:2048',
-            'tabs.*.route'          => 'sometimes|nullable|string|max:255',
-            'tabs.*.models'         => 'sometimes|nullable|array|max:16',
-            'tabs.*.query'          => 'sometimes|nullable|array|max:64',
-            'tabs.*.title'          => 'sometimes|nullable|string|max:255',
-            'tabs.*.module'         => 'sometimes|nullable|string|max:64',
-            'tabs.*.color'          => 'sometimes|nullable|string|max:32',
-            'tabs.*.badge'          => 'sometimes|nullable',
-            'tabs.*.status'         => 'sometimes|nullable|array',
-            'tabs.*.pinned'         => 'sometimes|boolean',
-            'tabs.*.parked'         => 'sometimes|nullable|array',
-            'tabs.*.scroll'         => 'sometimes|nullable|array',
-            'tabs.*.split'          => 'sometimes|nullable|array',
-            'tabs.*.split.url'      => 'required_with:tabs.*.split|string|max:2048',
-            'tabs.*.last_active_at' => 'sometimes|nullable|date',
+            'tabs.*.url'              => 'required|string|max:2048',
+            'tabs.*.route'            => 'sometimes|nullable|string|max:255',
+            'tabs.*.models'           => 'sometimes|nullable|array|max:16',
+            'tabs.*.query'            => 'sometimes|nullable|array|max:64',
+            'tabs.*.title'            => 'sometimes|nullable|string|max:255',
+            'tabs.*.module'           => 'sometimes|nullable|string|max:64',
+            'tabs.*.color'            => 'sometimes|nullable|string|max:32',
+            'tabs.*.badge'            => 'sometimes|nullable',
+            'tabs.*.status'           => 'sometimes|nullable|array',
+            'tabs.*.pinned'           => 'sometimes|boolean',
+            'tabs.*.parked'           => 'sometimes|nullable|array',
+            'tabs.*.scroll'           => 'sometimes|nullable|array',
+            'tabs.*.split'            => 'sometimes|nullable|array',
+            'tabs.*.split.url'        => 'required_with:tabs.*.split|string|max:2048',
+            'tabs.*.window'           => 'sometimes|nullable|array',
+            'tabs.*.window.zone'      => 'sometimes|nullable|string|max:32',
+            'tabs.*.window.minimized' => 'sometimes|boolean',
+            'tabs.*.last_active_at'   => 'sometimes|nullable|date',
         ];
     }
 

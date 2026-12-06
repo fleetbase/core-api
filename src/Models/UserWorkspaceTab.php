@@ -36,7 +36,7 @@ class UserWorkspaceTab extends EloquentModel
 {
     protected $table = 'user_workspace_tabs';
 
-    protected $fillable = ['uuid', 'workspace_uuid', 'client_id', 'url', 'route', 'models', 'query', 'title', 'module', 'color', 'badge', 'status', 'pinned', 'parked', 'scroll', 'split', 'sort', 'last_active_at'];
+    protected $fillable = ['uuid', 'workspace_uuid', 'client_id', 'url', 'route', 'models', 'query', 'title', 'module', 'color', 'badge', 'status', 'pinned', 'parked', 'scroll', 'split', 'window', 'sort', 'last_active_at'];
 
     protected $casts = [
         'models'         => 'array',
@@ -47,6 +47,7 @@ class UserWorkspaceTab extends EloquentModel
         'parked'         => 'array',
         'scroll'         => 'array',
         'split'          => 'array',
+        'window'         => 'array',
         'sort'           => 'integer',
         'last_active_at' => 'datetime',
     ];
@@ -93,6 +94,7 @@ class UserWorkspaceTab extends EloquentModel
             'parked'         => $this->parked ?? [],
             'scroll'         => $this->scroll ?? (object) [],
             'split'          => $this->split,
+            'window'         => $this->window,
             'sort'           => (int) $this->sort,
             'last_active_at' => $this->last_active_at,
             'created_at'     => $this->created_at,

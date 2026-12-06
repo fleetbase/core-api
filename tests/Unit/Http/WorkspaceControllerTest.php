@@ -48,6 +48,7 @@ function workspace_database(): Capsule
 
     (require __DIR__ . '/../../../migrations/2026_12_03_000001_create_user_workspaces_tables.php')->up();
     (require __DIR__ . '/../../../migrations/2026_12_05_000001_add_split_to_user_workspace_tabs.php')->up();
+    (require __DIR__ . '/../../../migrations/2026_12_06_000001_add_window_to_user_workspace_tabs.php')->up();
 
     return $capsule;
 }
@@ -418,6 +419,26 @@ describe('syncing tabs', function () {
         expect($bad->getStatusCode())->toBe(422);
     });
 
+    it('keeps a tab\'s window: its snap zone and whether it is minimized', function () {
+        workspace_database();
+        $controller = new WorkspaceController();
+        $workspace  = workspace_default($controller);
+        $window     = ['zone' => 'right', 'minimized' => true];
+
+        $tabs = workspace_body($controller->replaceTabs($workspace['id'], workspace_request(input: ['tabs' => [
+            ['url' => '/fleet-ops/management/drivers', 'window' => $window],
+            ['url' => '/iam/users'],
+        ]], method: 'PUT')))['workspace']['tabs'];
+
+        expect($tabs[0]['window'])->toBe($window)
+            ->and($tabs[1]['window'])->toBeNull();
+
+        $bad = $controller->replaceTabs($workspace['id'], workspace_request(input: ['tabs' => [
+            ['url' => '/fleet-ops', 'window' => ['minimized' => 'sometimes']],
+        ]], method: 'PUT'));
+        expect($bad->getStatusCode())->toBe(422);
+    });
+
     it('keeps a tab\'s activity time unless the sync sets it', function () {
         workspace_database();
         $controller = new WorkspaceController();
@@ -595,6 +616,24 @@ test('the migration can be rolled back', function () {
     $migration->down();
     expect($schema->hasTable('user_workspaces'))->toBeFalse()
         ->and($schema->hasTable('user_workspace_tabs'))->toBeFalse();
+});
+
+test('the window migration adds and drops its column, and runs twice harmlessly', function () {
+    $capsule   = workspace_database();
+    $migration = require __DIR__ . '/../../../migrations/2026_12_06_000001_add_window_to_user_workspace_tabs.php';
+    $schema    = $capsule->getConnection('mysql')->getSchemaBuilder();
+
+    $migration->up();
+    expect($schema->hasColumn('user_workspace_tabs', 'window'))->toBeTrue();
+
+    $migration->down();
+    expect($schema->hasColumn('user_workspace_tabs', 'window'))->toBeFalse();
+    $migration->down();
+
+    $schema->drop('user_workspace_tabs');
+    $migration->up();
+    $migration->down();
+    expect($schema->hasTable('user_workspace_tabs'))->toBeFalse('without the table it does nothing');
 });
 
 test('the split migration adds and drops its column, and runs twice harmlessly', function () {
