@@ -1,6 +1,6 @@
 {
     "name": "fleetbase/core-api",
-    "version": "2.0.6",
+    "version": "2.0.7",
     "description": "Core Framework and Resources for Fleetbase API",
     "keywords": [
         "fleetbase",
