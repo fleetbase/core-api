@@ -33,10 +33,20 @@ permissions:
 
 jobs:
   contract:
-    uses: fleetbase/fleetbase/.github/workflows/api-contract.yml@main
+    # TEMPORARY, until fleetbase/fleetbase v0.9.5 is released. v2.0.7 only resolves on
+    # PHP 8.4 with a Storefront that accepts laravel-notification-channels/apn 6, and
+    # neither is in the published image yet. So the run uses the workflow and the image
+    # source from fleetbase's release/v0.9.5 branch and links Storefront from its
+    # release/v0.5.1 branch. That branch is deleted once tagged: after v0.9.5 is out,
+    # go back to `@main` with `build-from-source: false` and drop `fleetbase-ref` and
+    # `extra-overlays`.
+    uses: fleetbase/fleetbase/.github/workflows/api-contract.yml@release/v0.9.5
     with:
       collections: "Fleetbase Core API"
-      build-from-source: false
+      fleetbase-ref: release/v0.9.5
+      build-from-source: true
+      extra-overlays: |
+        fleetbase/storefront@release/v0.5.1 fleetbase/storefront-api
       # Without this the run tests the version of fleetbase/core-api baked into the
       # published image, not the branch under review. The workflow checks this
       # repository out at the commit under test and swaps it into the container.
