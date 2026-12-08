@@ -7,11 +7,21 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
- * @phpstan-type UserDeletionAction array{schema:string,table:string,column:string,action:string,count:int,reason:string,match_values:array<int,string>,values:array<string,mixed>,affected?:int}
+ * @phpstan-type UserDeletionAction array{schema:string,table:string,column:string,action:string,count:int,reason:string,match_values:array<int,mixed>,values:array<string,mixed>,depth:int,affected?:int}
+ * @phpstan-type UserDeletionReference array{schema:string,table:string,column:string,referenced_column:string,nullable:bool,delete_rule:string}
  * @phpstan-type UserDeletionPlan array{userUuids:array<int,string>,companyUserUuids?:array<int,string>,contactUuids?:array<int,string>,driverUuids?:array<int,string>,actions:array<int,UserDeletionAction>,blockers:array<int,string>,users_deleted?:int}
  */
 class UserDeletionService
 {
+    /**
+     * References that are deleted with the row they point to instead of being
+     * cleared: the row means nothing without its parent, and readers of it do
+     * not expect the reference to be empty.
+     */
+    protected const DELETE_WITH_PARENT = [
+        'chat_receipts.participant_uuid',
+    ];
+
     protected ConnectionInterface $db;
 
     public function __construct(?ConnectionInterface $db = null)
@@ -95,6 +105,18 @@ class UserDeletionService
             );
         }
 
+        if ($driverUuids !== [] && $this->tableExists($database, 'entities')) {
+            $actions[] = $this->action(
+                $database,
+                'entities',
+                'driver_assigned_uuid',
+                'null',
+                $driverUuids,
+                ['driver_assigned_uuid' => null],
+                'Preserve order entities before deleting linked drivers'
+            );
+        }
+
         foreach ($this->discoverUserReferences($database) as $reference) {
             $key    = $reference['schema'] . '.' . $reference['table'] . '.' . $reference['column'];
             $values = $userUuids;
@@ -132,18 +154,19 @@ class UserDeletionService
             $uniqueActions[$key] = $action;
         }
         $actions = array_values($uniqueActions);
-        usort(
-            $actions,
-            fn ($left, $right) => match ($left['action']) {
+        $actions = array_merge($actions, $this->resolveDependents($actions, $blockers));
+
+        // References are cleared first, then rows are deleted children before
+        // parents; database cascades happen on their own and come last.
+        $order = fn (array $action) => [
+            match ($action['action']) {
                 'null'   => 0,
                 'delete' => 1,
                 default  => 2,
-            } <=> match ($right['action']) {
-                'null'   => 0,
-                'delete' => 1,
-                default  => 2,
-            }
-        );
+            },
+            -$action['depth'],
+        ];
+        usort($actions, fn ($left, $right) => $order($left) <=> $order($right));
 
         return compact('userUuids', 'companyUserUuids', 'contactUuids', 'driverUuids', 'actions', 'blockers');
     }
@@ -225,6 +248,7 @@ class UserDeletionService
         array $matchValues,
         array $values,
         string $reason,
+        int $depth = 0,
     ): array {
         $count = $this->db->table($this->qualifiedTable($schema, $table))
             ->whereIn($column, $matchValues)
@@ -239,7 +263,159 @@ class UserDeletionService
             'reason'       => $reason,
             'match_values' => $matchValues,
             'values'       => $values,
+            'depth'        => $depth,
         ];
+    }
+
+    /**
+     * Follow the rows this plan removes to the rows that point at them. A user
+     * reference is only the first level: deleting a chat participant, a driver
+     * or a contact fails, or silently cascades, on whatever references those.
+     *
+     * @param array<int,UserDeletionAction> $actions
+     * @param array<int,string>             $blockers
+     *
+     * @return array<int,UserDeletionAction>
+     */
+    protected function resolveDependents(array $actions, array &$blockers): array
+    {
+        $claimed = [];
+        $queue   = [];
+        foreach ($actions as $action) {
+            // A column the plan already handles keeps that handling.
+            $claimed[$this->referenceKey($action)] = true;
+            if ($action['action'] !== 'null' && $action['count'] > 0) {
+                $queue[] = $action;
+            }
+        }
+
+        $dependents = [];
+        while ($queue !== []) {
+            $parent = array_shift($queue);
+
+            foreach ($this->discoverReferencesTo($parent['schema'], $parent['table']) as $reference) {
+                $key = $this->referenceKey($reference);
+                if (isset($claimed[$key])) {
+                    continue;
+                }
+
+                $known  = $dependents[$key]['match_values'] ?? [];
+                $values = $this->db->table($this->qualifiedTable($parent['schema'], $parent['table']))
+                    ->whereIn($parent['column'], $parent['match_values'])
+                    ->whereNotNull($reference['referenced_column'])
+                    ->pluck($reference['referenced_column'])
+                    ->unique()
+                    ->diff($known)
+                    ->values()
+                    ->all();
+                if ($values === []) {
+                    continue;
+                }
+
+                [$type, $reason] = $this->classifyDependent($reference);
+                $dependent       = $this->action(
+                    $reference['schema'],
+                    $reference['table'],
+                    $reference['column'],
+                    $type ?? 'block',
+                    array_merge($known, $values),
+                    $type === 'null' ? [$reference['column'] => null] : [],
+                    $reason,
+                    $parent['depth'] + 1
+                );
+
+                if ($type === null) {
+                    if ($dependent['count'] > 0 && !in_array($key, $blockers, true)) {
+                        $blockers[] = $key;
+                    }
+                    continue;
+                }
+
+                $dependents[$key] = $dependent;
+
+                // Rows that go away take their own dependents with them.
+                if ($type !== 'null' && $dependent['count'] > 0) {
+                    $queue[] = array_merge($dependent, ['match_values' => $values]);
+                }
+            }
+        }
+
+        return array_values($dependents);
+    }
+
+    /**
+     * @param UserDeletionReference $reference
+     *
+     * @return array{0:?string,1:string}
+     */
+    protected function classifyDependent(array $reference): array
+    {
+        if (in_array($reference['table'] . '.' . $reference['column'], static::DELETE_WITH_PARENT, true)) {
+            return ['delete', 'Delete rows that mean nothing without the deleted row they point to'];
+        }
+
+        if ($reference['delete_rule'] === 'CASCADE') {
+            return ['cascade', 'Database cascade deletes rows that depend on a deleted row'];
+        }
+
+        if ($reference['nullable']) {
+            return ['null', 'Keep the row and clear its reference to a deleted row'];
+        }
+
+        return [null, 'Required reference to a deleted row with no delete rule'];
+    }
+
+    /**
+     * @param array{schema:string,table:string,column:string} $reference
+     */
+    protected function referenceKey(array $reference): string
+    {
+        return $reference['schema'] . '.' . $reference['table'] . '.' . $reference['column'];
+    }
+
+    /**
+     * Foreign keys, in any schema, that point at the given table.
+     *
+     * @return array<int,UserDeletionReference>
+     */
+    protected function discoverReferencesTo(string $schema, string $table): array
+    {
+        $foreignKeys = $this->db->select(
+            <<<'SQL'
+SELECT
+    kcu.TABLE_SCHEMA AS table_schema,
+    kcu.TABLE_NAME AS table_name,
+    kcu.COLUMN_NAME AS column_name,
+    kcu.REFERENCED_COLUMN_NAME AS referenced_column,
+    columns.IS_NULLABLE AS is_nullable,
+    constraints.DELETE_RULE AS delete_rule
+FROM information_schema.KEY_COLUMN_USAGE AS kcu
+JOIN information_schema.COLUMNS AS columns
+  ON columns.TABLE_SCHEMA = kcu.TABLE_SCHEMA
+ AND columns.TABLE_NAME = kcu.TABLE_NAME
+ AND columns.COLUMN_NAME = kcu.COLUMN_NAME
+JOIN information_schema.REFERENTIAL_CONSTRAINTS AS constraints
+  ON constraints.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+ AND constraints.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+ AND constraints.TABLE_NAME = kcu.TABLE_NAME
+WHERE kcu.REFERENCED_TABLE_SCHEMA = ?
+  AND kcu.REFERENCED_TABLE_NAME = ?
+SQL,
+            [$schema, $table]
+        );
+
+        return array_map(function ($reference) {
+            $reference = (array) $reference;
+
+            return [
+                'schema'            => $reference['table_schema'],
+                'table'             => $reference['table_name'],
+                'column'            => $reference['column_name'],
+                'referenced_column' => $reference['referenced_column'],
+                'nullable'          => $reference['is_nullable'] === 'YES',
+                'delete_rule'       => strtoupper($reference['delete_rule']),
+            ];
+        }, $foreignKeys);
     }
 
     /**
