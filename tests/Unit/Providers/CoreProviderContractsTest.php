@@ -617,7 +617,8 @@ namespace {
                 Fleetbase\Console\Commands\DeleteUser::class,
                 Fleetbase\Console\Commands\PurgeApiLogs::class,
                 Fleetbase\Console\Commands\PurgeWebhookLogs::class,
-                Fleetbase\Console\Commands\TelemetryPing::class
+                Fleetbase\Console\Commands\TelemetryPing::class,
+                Fleetbase\Console\Commands\CheckForUpdates::class
             );
     });
 
@@ -948,7 +949,7 @@ namespace {
                     ['loadMigrationsFrom', dirname(__DIR__, 3) . '/src/Providers/../../migrations'],
                     ['loadViewsFrom', dirname(__DIR__, 3) . '/src/Providers/../../views', 'fleetbase']
                 )
-                ->and($provider->schedule->commands)->toHaveCount(10)
+                ->and($provider->schedule->commands)->toHaveCount(11)
                 ->and(array_map(fn ($event) => $event->name, $provider->schedule->commands))->toBe([
                     'cache:prune-stale-tags',
                     'model:prune',
@@ -959,13 +960,15 @@ namespace {
                     'model:prune',
                     'oauth-server:prune',
                     'telemetry:ping',
+                    'updates:check',
                     'sandbox:sync',
                 ])
                 ->and($provider->schedule->commands[1]->parameters)->toBe(['--model' => Spatie\ScheduleMonitor\Models\MonitoredScheduledTaskLogItem::class])
                 ->and($provider->schedule->commands[6]->parameters)->toBe(['--model' => Fleetbase\Models\OAuthState::class])
                 ->and($provider->schedule->commands[6]->methods)->toBe([['hourly']])
                 ->and($provider->schedule->commands[7]->methods)->toBe([['daily']])
-                ->and($provider->schedule->commands[9]->methods)->toBe([['hourly'], ['name', 'sandbox-sync'], ['withoutOverlapping']])
+                ->and($provider->schedule->commands[9]->methods)->toBe([['daily']])
+                ->and($provider->schedule->commands[10]->methods)->toBe([['hourly'], ['name', 'sandbox-sync'], ['withoutOverlapping']])
                 ->and($provider->schedule->jobs)->toHaveCount(1)
                 ->and($provider->schedule->jobs[0]->name)->toBe(Fleetbase\Jobs\MaterializeSchedulesJob::class)
                 ->and($provider->schedule->jobs[0]->methods)->toBe([['dailyAt', '01:00'], ['name', 'materialize-schedules'], ['withoutOverlapping']])

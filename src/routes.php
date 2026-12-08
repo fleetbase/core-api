@@ -350,6 +350,10 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                     $router->get('runs', 'DatabaseBackupController@runs');
                                     $router->post('run', 'DatabaseBackupController@run');
                                 });
+                                $router->group(['prefix' => 'updates'], function ($router) {
+                                    $router->get('status', 'UpdateController@status');
+                                    $router->post('check', 'UpdateController@check');
+                                });
                                 $router->group(['prefix' => 'rate-limits'], function ($router) {
                                     $router->get('settings', 'RateLimitController@getSettings');
                                     $router->post('settings', 'RateLimitController@saveSettings');

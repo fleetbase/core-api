@@ -10,6 +10,8 @@ class UserDeletionServiceFixture extends UserDeletionService
 {
     public array $references = [];
 
+    public array $dependents = [];
+
     public array $tables = [];
 
     protected function databaseName(): string
@@ -20,6 +22,11 @@ class UserDeletionServiceFixture extends UserDeletionService
     protected function discoverUserReferences(string $database): array
     {
         return $this->references;
+    }
+
+    protected function discoverReferencesTo(string $schema, string $table): array
+    {
+        return $this->dependents[$table] ?? [];
     }
 
     protected function tableExists(string $schema, string $table): bool
@@ -55,6 +62,11 @@ class UserDeletionMetadataService extends UserDeletionService
     public function references(string $database): array
     {
         return $this->discoverUserReferences($database);
+    }
+
+    public function referencesTo(string $schema, string $table): array
+    {
+        return $this->discoverReferencesTo($schema, $table);
     }
 
     public function exists(string $schema, string $table): bool
@@ -176,6 +188,109 @@ function user_deletion_fixture(): array
         ['schema' => 'fleetbase_test', 'table' => 'companies', 'column' => 'owner_uuid', 'nullable' => true, 'delete_rule' => 'CASCADE'],
         ['schema' => 'fleetbase_test', 'table' => 'order_configs', 'column' => 'author_uuid', 'nullable' => true, 'delete_rule' => 'CASCADE'],
         ['schema' => 'fleetbase_test', 'table' => 'cascade_logs', 'column' => 'actor_uuid', 'nullable' => false, 'delete_rule' => 'CASCADE'],
+    ];
+
+    return [$service, $db];
+}
+
+function user_deletion_dependent(string $table, string $column, bool $nullable, string $rule): array
+{
+    return [
+        'schema'            => 'fleetbase_test',
+        'table'             => $table,
+        'column'            => $column,
+        'referenced_column' => 'uuid',
+        'nullable'          => $nullable,
+        'delete_rule'       => $rule,
+    ];
+}
+
+/**
+ * The base fixture plus rows that point at the rows a deletion removes, with
+ * real foreign keys so an unresolved reference fails the delete as MySQL would.
+ */
+function user_deletion_dependents_fixture(): array
+{
+    [$service, $db] = user_deletion_fixture();
+    $uuid           = '11111111-1111-4111-8111-111111111111';
+    $other          = '22222222-2222-4222-8222-222222222222';
+    $schema         = $db->getSchemaBuilder();
+
+    foreach (['chat_participants', 'dashboards'] as $tableName) {
+        $schema->create($tableName, function ($table) {
+            $table->increments('id');
+            $table->string('uuid')->unique();
+            $table->string('user_uuid')->nullable();
+        });
+    }
+    $schema->create('chat_receipts', function ($table) {
+        $table->increments('id');
+        $table->string('participant_uuid')->nullable();
+        $table->foreign('participant_uuid')->references('uuid')->on('chat_participants');
+    });
+    $schema->create('chat_messages', function ($table) {
+        $table->increments('id');
+        $table->string('content');
+        $table->string('sender_uuid')->nullable();
+        $table->foreign('sender_uuid')->references('uuid')->on('chat_participants');
+    });
+    $schema->create('dashboard_widgets', function ($table) {
+        $table->increments('id');
+        $table->string('uuid')->unique();
+        $table->string('dashboard_uuid');
+        $table->foreign('dashboard_uuid')->references('uuid')->on('dashboards')->onDelete('cascade');
+    });
+    $schema->create('widget_notes', function ($table) {
+        $table->increments('id');
+        $table->string('widget_uuid')->nullable();
+        $table->foreign('widget_uuid')->references('uuid')->on('dashboard_widgets');
+    });
+    $schema->create('entities', function ($table) {
+        $table->increments('id');
+        $table->string('driver_assigned_uuid')->nullable();
+    });
+    $schema->create('participant_ledgers', function ($table) {
+        $table->increments('id');
+        $table->string('participant_uuid');
+    });
+    $schema->create('folders', function ($table) {
+        $table->increments('id');
+        $table->string('uuid')->unique();
+        $table->string('user_uuid')->nullable();
+        $table->string('parent_uuid')->nullable();
+    });
+
+    $db->table('chat_participants')->insert([
+        ['uuid' => 'participant-1', 'user_uuid' => $uuid],
+        ['uuid' => 'participant-2', 'user_uuid' => $other],
+    ]);
+    $db->table('chat_receipts')->insert([['participant_uuid' => 'participant-1'], ['participant_uuid' => 'participant-2']]);
+    $db->table('chat_messages')->insert([
+        ['content' => 'from the deleted user', 'sender_uuid' => 'participant-1'],
+        ['content' => 'from someone else', 'sender_uuid' => 'participant-2'],
+    ]);
+    $db->table('dashboards')->insert(['uuid' => 'dashboard-1', 'user_uuid' => $uuid]);
+    $db->table('dashboard_widgets')->insert(['uuid' => 'widget-1', 'dashboard_uuid' => 'dashboard-1']);
+    $db->table('widget_notes')->insert(['widget_uuid' => 'widget-1']);
+    $db->table('entities')->insert(['driver_assigned_uuid' => 'driver-1']);
+
+    $service->tables[]   = 'entities';
+    $service->references = array_merge($service->references, [
+        ['schema' => 'fleetbase_test', 'table' => 'chat_participants', 'column' => 'user_uuid', 'nullable' => true, 'delete_rule' => 'NO ACTION'],
+        ['schema' => 'fleetbase_test', 'table' => 'dashboards', 'column' => 'user_uuid', 'nullable' => true, 'delete_rule' => 'NO ACTION'],
+    ]);
+
+    $service->dependents = [
+        'chat_participants' => [
+            user_deletion_dependent('chat_receipts', 'participant_uuid', true, 'NO ACTION'),
+            user_deletion_dependent('chat_messages', 'sender_uuid', true, 'NO ACTION'),
+        ],
+        'dashboards'        => [user_deletion_dependent('dashboard_widgets', 'dashboard_uuid', false, 'CASCADE')],
+        'dashboard_widgets' => [user_deletion_dependent('widget_notes', 'widget_uuid', true, 'NO ACTION')],
+        'drivers'           => [
+            user_deletion_dependent('orders', 'driver_assigned_uuid', true, 'CASCADE'),
+            user_deletion_dependent('entities', 'driver_assigned_uuid', true, 'CASCADE'),
+        ],
     ];
 
     return [$service, $db];
@@ -307,4 +422,84 @@ it('discovers MySQL cross-schema references and validates identifiers', function
         ->and($service->qualify('fleetbase_production', 'users'))->toBe('fleetbase_production.users')
         ->and($service->currentDatabase())->toBe('fleetbase_production')
         ->and(fn () => $service->qualify('fleetbase-production', 'users'))->toThrow(RuntimeException::class, 'Unsafe database identifier');
+});
+
+it('resolves rows that reference the rows a deletion removes', function () {
+    [$service, $db] = user_deletion_dependents_fixture();
+    $uuid           = '11111111-1111-4111-8111-111111111111';
+
+    $result     = $service->execute([$uuid]);
+    $actionKeys = collect($result['actions'])->map(fn ($action) => $action['table'] . '.' . $action['column'] . ':' . $action['action'])->values();
+
+    expect($result['users_deleted'])->toBe(1)
+        ->and($result['blockers'])->toBe([])
+        // a read receipt goes with its participant; a message stays without a sender
+        ->and($db->table('chat_participants')->pluck('uuid')->all())->toBe(['participant-2'])
+        ->and($db->table('chat_receipts')->pluck('participant_uuid')->all())->toBe(['participant-2'])
+        ->and($db->table('chat_messages')->count())->toBe(2)
+        ->and($db->table('chat_messages')->where('content', 'from the deleted user')->value('sender_uuid'))->toBeNull()
+        ->and($db->table('chat_messages')->where('content', 'from someone else')->value('sender_uuid'))->toBe('participant-2')
+        // a cascade is reported, and what points at the cascaded rows is cleared first
+        ->and($db->table('dashboards')->count())->toBe(0)
+        ->and($db->table('dashboard_widgets')->count())->toBe(0)
+        ->and($db->table('widget_notes')->value('widget_uuid'))->toBeNull()
+        ->and($actionKeys)->toContain('dashboard_widgets.dashboard_uuid:cascade')
+        ->and($actionKeys)->toContain('widget_notes.widget_uuid:null')
+        // a column the plan already preserves is not reported as a cascade
+        ->and($db->table('entities')->count())->toBe(1)
+        ->and($db->table('entities')->value('driver_assigned_uuid'))->toBeNull()
+        ->and($actionKeys)->toContain('entities.driver_assigned_uuid:null')
+        ->and($actionKeys)->not->toContain('entities.driver_assigned_uuid:cascade')
+        ->and($actionKeys)->not->toContain('orders.driver_assigned_uuid:cascade')
+        // children are deleted before their parents
+        ->and($actionKeys->search('chat_receipts.participant_uuid:delete'))->toBeLessThan($actionKeys->search('chat_participants.user_uuid:delete'));
+});
+
+it('blocks a required reference to a deleted row only when rows hold it', function () {
+    [$service, $db]                           = user_deletion_dependents_fixture();
+    $uuid                                     = '11111111-1111-4111-8111-111111111111';
+    $required                                 = user_deletion_dependent('participant_ledgers', 'participant_uuid', false, 'RESTRICT');
+    $service->dependents['chat_participants'] = [$required, $required];
+
+    expect($service->plan([$uuid])['blockers'])->toBe([]);
+
+    $db->table('participant_ledgers')->insert(['participant_uuid' => 'participant-1']);
+
+    expect($service->plan([$uuid])['blockers'])->toBe(['fleetbase_test.participant_ledgers.participant_uuid'])
+        ->and(fn () => $service->execute([$uuid]))->toThrow(RuntimeException::class, 'fleetbase_test.participant_ledgers.participant_uuid')
+        ->and($db->table('chat_participants')->count())->toBe(2)
+        ->and($db->table('users')->where('uuid', $uuid)->exists())->toBeTrue();
+});
+
+it('follows a self-referencing cascade until no new rows are reached', function () {
+    [$service, $db] = user_deletion_dependents_fixture();
+    $uuid           = '11111111-1111-4111-8111-111111111111';
+    $db->table('folders')->insert([
+        ['uuid' => 'folder-root', 'user_uuid' => $uuid, 'parent_uuid' => null],
+        ['uuid' => 'folder-child', 'user_uuid' => null, 'parent_uuid' => 'folder-root'],
+        ['uuid' => 'folder-grandchild', 'user_uuid' => null, 'parent_uuid' => 'folder-child'],
+        ['uuid' => 'folder-unrelated', 'user_uuid' => null, 'parent_uuid' => null],
+    ]);
+    $service->references[]          = ['schema' => 'fleetbase_test', 'table' => 'folders', 'column' => 'user_uuid', 'nullable' => true, 'delete_rule' => 'NO ACTION'];
+    $service->dependents['folders'] = [user_deletion_dependent('folders', 'parent_uuid', true, 'CASCADE')];
+
+    $cascade = collect($service->plan([$uuid])['actions'])->firstWhere('column', 'parent_uuid');
+
+    expect($cascade['action'])->toBe('cascade')
+        ->and($cascade['match_values'])->toBe(['folder-root', 'folder-child', 'folder-grandchild'])
+        ->and($cascade['count'])->toBe(2)
+        ->and($cascade['depth'])->toBe(3);
+});
+
+it('discovers the foreign keys that point at a table', function () {
+    $connection                = new UserDeletionMetadataConnection(new PDO('sqlite::memory:'), 'fleetbase_production');
+    $connection->selectResults = [[
+        (object) ['table_schema' => 'fleetbase_production', 'table_name' => 'chat_receipts', 'column_name' => 'participant_uuid', 'referenced_column' => 'uuid', 'is_nullable' => 'YES', 'delete_rule' => 'no action'],
+        (object) ['table_schema' => 'fleetbase_production_storefront', 'table_name' => 'ledgers', 'column_name' => 'participant_uuid', 'referenced_column' => 'uuid', 'is_nullable' => 'NO', 'delete_rule' => 'CASCADE'],
+    ]];
+
+    expect((new UserDeletionMetadataService($connection))->referencesTo('fleetbase_production', 'chat_participants'))->toBe([
+        ['schema' => 'fleetbase_production', 'table' => 'chat_receipts', 'column' => 'participant_uuid', 'referenced_column' => 'uuid', 'nullable' => true, 'delete_rule' => 'NO ACTION'],
+        ['schema' => 'fleetbase_production_storefront', 'table' => 'ledgers', 'column' => 'participant_uuid', 'referenced_column' => 'uuid', 'nullable' => false, 'delete_rule' => 'CASCADE'],
+    ]);
 });
