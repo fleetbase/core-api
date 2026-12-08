@@ -37,6 +37,25 @@ return [
 
     /*
      |--------------------------------------------------------------------------
+     | Update Check
+     |--------------------------------------------------------------------------
+     |
+     | Once a day the release manifest is read (Support\UpdateChecker) so that a
+     | system administrator is told when a newer release exists, or when the
+     | running one is unsupported or missing a security fix. Nothing about the
+     | install is sent and nothing is ever blocked. UPDATE_CHECK_ENABLED=false
+     | turns it off. The running version is FLEETBASE_VERSION when the build
+     | stamped one, else the version in `version_file` (a source install).
+     */
+    'updates' => [
+        'enabled'         => env('UPDATE_CHECK_ENABLED', true),
+        'manifest_url'    => env('UPDATE_MANIFEST_URL', 'https://api.fleetbase.io/__/releases/manifest'),
+        'current_version' => env('FLEETBASE_VERSION'),
+        'version_file'    => env('FLEETBASE_VERSION_FILE', base_path('../console/package.json')),
+    ],
+
+    /*
+     |--------------------------------------------------------------------------
      | Fleetbase Hosted Routing
      |--------------------------------------------------------------------------
      |

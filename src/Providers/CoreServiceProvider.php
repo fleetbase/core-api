@@ -117,6 +117,7 @@ class CoreServiceProvider extends ServiceProvider
         \Fleetbase\Console\Commands\DeleteUser::class,
         \Fleetbase\Console\Commands\BackupDatabase::class,
         \Fleetbase\Console\Commands\TelemetryPing::class,
+        \Fleetbase\Console\Commands\CheckForUpdates::class,
         \Fleetbase\Console\Commands\RegisterHostedRoutingCommand::class,
         \Fleetbase\Console\Commands\SmsGuardMode::class,
         \Fleetbase\Console\Commands\SmsGuardPause::class,
@@ -250,6 +251,8 @@ class CoreServiceProvider extends ServiceProvider
             $schedule->command('model:prune', ['--model' => \Fleetbase\Models\OAuthState::class])->hourly();
             $schedule->command('oauth-server:prune')->daily();
             $schedule->command('telemetry:ping')->daily();
+            // Refreshes the administrator's update notice; reads a public manifest, sends nothing.
+            $schedule->command('updates:check')->daily();
             $schedule->job(new \Fleetbase\Jobs\MaterializeSchedulesJob())->dailyAt('01:00')->name('materialize-schedules')->withoutOverlapping();
             // Keep sandbox users/companies in sync with production so that
             // test-mode API key creation (and other sandbox operations) never
