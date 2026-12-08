@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Log;
  * Manifest shape:
  *
  *     {
- *       "latest": "0.9.4",
+ *       "version": "0.9.4",
  *       "released_at": "2026-12-01",
  *       "release_notes_url": "https://github.com/fleetbase/fleetbase/releases/tag/v0.9.4",
  *       "upgrade_guide_url": "https://docs.fleetbase.io/...",
@@ -145,7 +145,7 @@ class UpdateChecker
             'upgrade_guide_url'   => null,
         ];
 
-        $latest = static::normalizeVersion($manifest['latest'] ?? null);
+        $latest = static::normalizeVersion($manifest['version'] ?? null);
         if ($latest === null) {
             return $status;
         }

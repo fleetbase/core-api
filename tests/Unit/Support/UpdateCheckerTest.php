@@ -47,7 +47,7 @@ function update_checker_fixture(array $config = []): void
 function update_checker_manifest(array $overrides = []): array
 {
     return array_merge([
-        'latest'            => 'v0.9.4',
+        'version'           => 'v0.9.4',
         'released_at'       => '2025-01-15',
         'release_notes_url' => 'https://github.com/fleetbase/fleetbase/releases/tag/v0.9.4',
         'upgrade_guide_url' => 'https://docs.fleetbase.io/upgrading',
@@ -169,8 +169,8 @@ test('update checker stays unchecked without a usable manifest', function (?arra
 })->with([
     'no manifest'    => [null],
     'empty manifest' => [[]],
-    'bad version'    => [['latest' => 'latest']],
-    'not a string'   => [['latest' => 94]],
+    'bad version'    => [['version' => 'latest']],
+    'not a string'   => [['version' => 94]],
 ]);
 
 test('update checker normalizes version strings', function () {
