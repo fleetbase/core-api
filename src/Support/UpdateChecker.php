@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Log;
 /**
  * Tells an administrator when this install is behind the latest Fleetbase release.
  *
- * The check reads a public release manifest (a plain GET, nothing about the install
+ * The check reads the public release manifest (a plain GET, nothing about the install
  * is sent) and compares it with the running version. It only ever informs: nothing
  * here blocks a request, and a manifest that cannot be reached or parsed leaves the
  * install exactly as it was. UPDATE_CHECK_ENABLED=false turns it off entirely.
@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\Log;
  *
  *     {
  *       "version": "0.9.4",
- *       "released_at": "2026-12-01",
+ *       "released_at": "2026-12-01T10:00:00Z",
  *       "release_notes_url": "https://github.com/fleetbase/fleetbase/releases/tag/v0.9.4",
  *       "upgrade_guide_url": "https://docs.fleetbase.io/...",
  *       "minimum_supported": "0.8.0",
@@ -34,9 +34,10 @@ class UpdateChecker
     public const CACHE_KEY = 'fleetbase:update-status';
 
     /**
-     * The manifest published with each Fleetbase release.
+     * The manifest Fleetbase serves, built from the public GitHub releases and
+     * security advisories of fleetbase/fleetbase.
      */
-    public const DEFAULT_MANIFEST_URL = 'https://raw.githubusercontent.com/fleetbase/fleetbase/main/release-manifest.json';
+    public const DEFAULT_MANIFEST_URL = 'https://api.fleetbase.io/__/releases/manifest';
 
     /**
      * Links from the manifest are shown to administrators, so only these hosts

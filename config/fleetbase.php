@@ -49,7 +49,7 @@ return [
      */
     'updates' => [
         'enabled'         => env('UPDATE_CHECK_ENABLED', true),
-        'manifest_url'    => env('UPDATE_MANIFEST_URL', 'https://raw.githubusercontent.com/fleetbase/fleetbase/main/release-manifest.json'),
+        'manifest_url'    => env('UPDATE_MANIFEST_URL', 'https://api.fleetbase.io/__/releases/manifest'),
         'current_version' => env('FLEETBASE_VERSION'),
         'version_file'    => env('FLEETBASE_VERSION_FILE', base_path('../console/package.json')),
     ],
