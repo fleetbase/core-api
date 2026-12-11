@@ -21,6 +21,17 @@ class NotificationControllerCoreNotice
     }
 }
 
+class NotificationControllerExtensionNotice
+{
+    public static string $name        = 'Extension Alert';
+    public static string $description = 'Extension package alert.';
+    public static string $package     = 'acme-extension';
+
+    public function __construct()
+    {
+    }
+}
+
 function notification_controller_database(): Capsule
 {
     EloquentModel::clearBootedModels();
@@ -221,7 +232,7 @@ test('notification controller exposes core registry and company scoped notifiabl
     notification_controller_database();
     NotificationRegistry::register(NotificationControllerCoreNotice::class);
 
-    $registry    = notification_controller()->registry();
+    $registry    = notification_controller()->registry(Request::create('/int/v1/notifications/registry'));
     $notifiables = notification_controller()->notifiables();
     $registered  = $registry->getData(true)[0];
 
@@ -264,4 +275,26 @@ test('notification controller merges notification settings and rejects invalid p
         ->and(fn () => $controller->saveSettings(Request::create('/int/v1/notifications/settings', 'POST', [
             'notificationSettings' => 'invalid',
         ])))->toThrow(Exception::class, 'Invalid notification settings data.');
+});
+
+test('notification controller registry lists one package or every package', function () {
+    notification_controller_database();
+    $previous                            = NotificationRegistry::$notifications;
+    NotificationRegistry::$notifications = [];
+
+    try {
+        NotificationRegistry::register(NotificationControllerCoreNotice::class);
+        NotificationRegistry::register(NotificationControllerExtensionNotice::class);
+
+        $names      = fn ($response) => collect($response->getData(true))->pluck('name')->all();
+        $controller = notification_controller();
+
+        expect($names($controller->registry(Request::create('/int/v1/notifications/registry'))))->toBe(['Core Alert'])
+            ->and($names($controller->registry(Request::create('/int/v1/notifications/registry', 'GET', ['package' => 'acme-extension']))))->toBe(['Extension Alert'])
+            ->and($names($controller->registry(Request::create('/int/v1/notifications/registry', 'GET', ['package' => '*']))))->toBe(['Core Alert', 'Extension Alert'])
+            ->and($names($controller->registry(Request::create('/int/v1/notifications/registry', 'GET', ['package' => '']))))->toBe(['Core Alert'])
+            ->and($names($controller->registry(Request::create('/int/v1/notifications/registry', 'GET', ['package' => 'unknown']))))->toBe([]);
+    } finally {
+        NotificationRegistry::$notifications = $previous;
+    }
 });

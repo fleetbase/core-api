@@ -144,11 +144,21 @@ class NotificationController extends FleetbaseController
     /**
      * Get the list of registered notifications from the NotificationRegistry.
      *
+     * `?package=<name>` returns one package's notifications (default `core`), so
+     * an extension's settings page can list the notifications it registers;
+     * `?package=*` returns every registered notification.
+     *
      * @return \Illuminate\Http\JsonResponse The JSON response
      */
-    public function registry()
+    public function registry(Request $request)
     {
-        return response()->json(NotificationRegistry::getNotificationsByPackage('core'));
+        $package = $request->input('package', 'core');
+
+        if ($package === '*') {
+            return response()->json(collect(NotificationRegistry::$notifications)->values()->all());
+        }
+
+        return response()->json(NotificationRegistry::getNotificationsByPackage(is_string($package) && $package !== '' ? $package : 'core'));
     }
 
     /**
