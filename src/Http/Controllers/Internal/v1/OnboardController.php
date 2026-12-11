@@ -9,6 +9,7 @@ use Fleetbase\Jobs\RegisterHostedRouting;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\User;
 use Fleetbase\Models\VerificationCode;
+use Fleetbase\Services\FirstAccountService;
 use Fleetbase\Support\HostedRouting;
 use Fleetbase\Support\OAuth;
 use Illuminate\Http\Request;
@@ -62,35 +63,15 @@ class OnboardController extends Controller
             'last_login' => $isAdmin ? now() : null,
         ]);
 
-        // create company FIRST (required for billing resource tracking)
-        $company = Company::create(['name' => $request->input('organization_name'), 'onboarding_completed_at' => now()]);
-
-        // set company_uuid before creating user (required for billing resource tracking)
-        $attributes['company_uuid'] = $company->uuid;
-
-        // create user account
-        $user = User::create($attributes);
-
-        // set the user password
-        //
-        // Guarded because an OAuth signup has no password: users.password is nullable
-        // and $guarded, and AuthController::login already treats a passwordless account
-        // as un-loginable by password, which is what keeps it from being guessable.
-        if ($request->filled('password')) {
-            $user->password = $request->input('password');
-        }
-
-        // set the user type
-        $user->setUserType($isAdmin ? 'admin' : 'user');
-
-        // set company owner
-        $company->setOwner($user, true)->save();
-
-        // assign user to organization
-        $user->assignCompany($company, 'Administrator');
-
-        // assign admin role
-        $user->assignSingleRole('Administrator');
+        // The company, then the user as its owner and Administrator. Shared with fleetbase:create-admin.
+        // An OAuth signup has no password: AuthController::login treats a passwordless account as
+        // un-loginable by password, which is what keeps it from being guessable.
+        [$user, $company] = app(FirstAccountService::class)->build(
+            $attributes,
+            $request->input('organization_name'),
+            $request->filled('password') ? $request->input('password') : null,
+            $isAdmin
+        );
 
         // Link the provider identity, if this signup started from one. Placed after the
         // account is fully built and before AccountCreated fires, so the listener sees
