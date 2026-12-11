@@ -7,6 +7,7 @@ use Fleetbase\Traits\Filterable;
 use Fleetbase\Traits\HasApiModelBehavior;
 use Fleetbase\Traits\HasUuid;
 use Fleetbase\Traits\Searchable;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class DashboardWidget extends Model
 {
@@ -44,4 +45,13 @@ class DashboardWidget extends Model
         'grid_options' => Json::class,
         'options'      => Json::class,
     ];
+
+    /**
+     * The dashboard this widget is on. A widget has no company of its own: it
+     * belongs to its dashboard's company.
+     */
+    public function dashboard(): BelongsTo
+    {
+        return $this->belongsTo(Dashboard::class, 'dashboard_uuid', 'uuid');
+    }
 }
