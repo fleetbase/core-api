@@ -508,6 +508,22 @@ namespace {
         }
     }
 
+    class CoreProviderContractsMixedFolderExpansion
+    {
+        public static function target(): string
+        {
+            return CoreProviderContractsExpansionTarget::class;
+        }
+    }
+
+    class CoreProviderContractsMixedFolderMacro
+    {
+        public static function target(): string
+        {
+            return CoreProviderContractsExpansionTarget::class;
+        }
+    }
+
     class CoreProviderContractsMixinMacro
     {
         public static function target(): string
@@ -778,6 +794,42 @@ namespace {
                 CoreProviderContractsPackageExpansionMacro::class,
             ])
             ->and(CoreProviderContractsExpansionTarget::$mixed)->toBe([]);
+    });
+
+    test('core service provider resolves the namespace of each expansion in a mixed folder', function () {
+        CoreProviderContractsExpansionTarget::$expanded = [];
+        CoreProviderContractsExpansionTarget::$mixed    = [];
+
+        $base = sys_get_temp_dir() . '/fleetbase-core-provider-mixed-expansions';
+        $path = $base . '/src/Expansions';
+        if (!is_dir($path)) {
+            mkdir($path, 0777, true);
+        }
+
+        file_put_contents($base . '/composer.json', json_encode([
+            'autoload' => [
+                'psr-4' => [
+                    'Fleetbase\\ProviderMixedTest\\' => 'src/',
+                ],
+            ],
+        ]));
+        // One class lives in the Expansions namespace and one in Macros, in the same folder.
+        file_put_contents($path . '/CoreProviderContractsMixedFolderExpansion.php', "<?php\n");
+        file_put_contents($path . '/CoreProviderContractsMixedFolderMacro.php', "<?php\n");
+
+        if (!class_exists('Fleetbase\\ProviderMixedTest\\Expansions\\CoreProviderContractsMixedFolderExpansion', false)) {
+            class_alias(CoreProviderContractsMixedFolderExpansion::class, 'Fleetbase\\ProviderMixedTest\\Expansions\\CoreProviderContractsMixedFolderExpansion');
+        }
+        if (!class_exists('Fleetbase\\ProviderMixedTest\\Macros\\CoreProviderContractsMixedFolderMacro', false)) {
+            class_alias(CoreProviderContractsMixedFolderMacro::class, 'Fleetbase\\ProviderMixedTest\\Macros\\CoreProviderContractsMixedFolderMacro');
+        }
+
+        core_provider()->registerExpansionsFrom($path);
+
+        expect(CoreProviderContractsExpansionTarget::$expanded)->toEqualCanonicalizing([
+            CoreProviderContractsMixedFolderExpansion::class,
+            CoreProviderContractsMixedFolderMacro::class,
+        ]);
     });
 
     test('core service provider falls back to mixin when target expansion fails', function () {

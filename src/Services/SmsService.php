@@ -34,6 +34,13 @@ class SmsService
     protected array $routingRules = [];
 
     /**
+     * Providers registered by extensions with registerProvider(), by key.
+     *
+     * @var array<string, array{name: string, send: callable, available: callable|null}>
+     */
+    protected static array $registeredProviders = [];
+
+    /**
      * Create a new SmsService instance.
      */
     public function __construct()
@@ -115,7 +122,7 @@ class SmsService
                 self::PROVIDER_AWS_SNS     => $this->sendViaAwsSns($normalizedPhone, $text, $options),
                 self::PROVIDER_SMPP        => $this->sendViaSmpp($normalizedPhone, $text, $options),
                 self::PROVIDER_CUSTOM_HTTP => $this->sendViaCustomHttp($normalizedPhone, $text, $options),
-                default                    => throw new \InvalidArgumentException("Unsupported SMS provider: {$selectedProvider}"),
+                default                    => $this->sendViaRegisteredProvider($selectedProvider, $normalizedPhone, $text, $options),
             };
 
             $result['provider'] = $selectedProvider;
@@ -340,6 +347,88 @@ class SmsService
     }
 
     /**
+     * Send SMS via a provider registered with registerProvider().
+     *
+     * @throws \InvalidArgumentException If no provider is registered under the key
+     */
+    protected function sendViaRegisteredProvider(string $provider, string $to, string $text, array $options = []): array
+    {
+        $registration = static::$registeredProviders[$provider] ?? null;
+        if (!$registration) {
+            throw new \InvalidArgumentException("Unsupported SMS provider: {$provider}");
+        }
+
+        $result = ($registration['send'])($to, $text, $options);
+
+        return is_array($result) ? $result : ['success' => (bool) $result];
+    }
+
+    /**
+     * Register an SMS provider, so routing rules, the default provider and an
+     * explicit `$provider` can name it. Call it from a service provider's boot().
+     *
+     * The sender is called as `$send(string $to, string $text, array $options)`
+     * with the normalized number, and returns an array like the built-in
+     * providers do: `success` (false marks the send as failed), and optionally
+     * `message_id` and `error`. It may throw to fail the send.
+     *
+     * Built-in provider keys cannot be registered.
+     *
+     * @param string        $key       provider key, as used in `sms.default_provider` and `sms.routing_rules`
+     * @param string        $name      name shown in the console's provider list
+     * @param callable      $send      the sender
+     * @param callable|null $available returns whether the provider is configured; treated as available when null
+     *
+     * @throws \InvalidArgumentException If the key is empty or names a built-in provider
+     */
+    public static function registerProvider(string $key, string $name, callable $send, ?callable $available = null): void
+    {
+        if ($key === '' || in_array($key, static::builtInProviders(), true)) {
+            throw new \InvalidArgumentException("Cannot register SMS provider \"{$key}\": the key is empty or names a built-in provider.");
+        }
+
+        static::$registeredProviders[$key] = [
+            'name'      => $name,
+            'send'      => $send,
+            'available' => $available,
+        ];
+    }
+
+    /**
+     * Remove a provider registered with registerProvider().
+     */
+    public static function forgetProvider(string $key): void
+    {
+        unset(static::$registeredProviders[$key]);
+    }
+
+    /**
+     * Whether a provider key is built in or registered.
+     */
+    public static function hasProvider(string $key): bool
+    {
+        return in_array($key, static::builtInProviders(), true) || isset(static::$registeredProviders[$key]);
+    }
+
+    /**
+     * The keys of the providers that ship with core.
+     *
+     * @return array<int, string>
+     */
+    public static function builtInProviders(): array
+    {
+        return [
+            self::PROVIDER_TWILIO,
+            self::PROVIDER_CALLPRO,
+            self::PROVIDER_VONAGE,
+            self::PROVIDER_MESSAGEBIRD,
+            self::PROVIDER_AWS_SNS,
+            self::PROVIDER_SMPP,
+            self::PROVIDER_CUSTOM_HTTP,
+        ];
+    }
+
+    /**
      * Get available providers.
      *
      * @return array List of available providers
@@ -383,6 +472,13 @@ class SmsService
             'name'      => 'Custom HTTP Gateway',
             'available' => (new CustomHttpSmsService())->isConfigured(),
         ];
+
+        foreach (static::$registeredProviders as $key => $registration) {
+            $providers[$key] = [
+                'name'      => $registration['name'],
+                'available' => $registration['available'] ? (bool) ($registration['available'])() : true,
+            ];
+        }
 
         return $providers;
     }
@@ -449,7 +545,8 @@ class SmsService
      */
     public static function sendSms(string $to, string $text, array $options = [], ?string $provider = null): array
     {
-        $instance = new static();
+        // Resolved through the container, so an application can bind its own SmsService.
+        $instance = app(static::class);
 
         return $instance->send($to, $text, $options, $provider);
     }

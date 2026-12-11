@@ -322,7 +322,7 @@ class CoreServiceProvider extends ServiceProvider
     {
         if (is_array($from)) {
             foreach ($from as $frm) {
-                $this->registerExpansionsFrom($frm);
+                $this->registerExpansionsFrom($frm, $namespace);
             }
 
             return;
@@ -344,8 +344,11 @@ class CoreServiceProvider extends ServiceProvider
 
             $className = $macro->getBasename('.php');
 
-            if ($namespace === null) {
-                // resolve namespace
+            // Resolve the namespace for each file: a folder can mix Expansions,
+            // Macros and Mixins classes, so the first file's namespace is not
+            // necessarily the next one's.
+            $classNamespace = $namespace;
+            if ($classNamespace === null) {
                 $namespaces = ['Fleetbase\\Expansions\\', 'Fleetbase\\Macros\\', 'Fleetbase\\Mixins\\'];
 
                 if ($packageNamespace) {
@@ -354,19 +357,19 @@ class CoreServiceProvider extends ServiceProvider
                     $namespaces[] = $packageNamespace . '\\Mixins\\';
                 }
 
-                $namespace = Arr::first(
+                $classNamespace = Arr::first(
                     $namespaces,
                     function ($ns) use ($className) {
                         return Utils::classExists($ns . $className);
                     }
                 );
 
-                if (!$namespace) {
+                if (!$classNamespace) {
                     continue;
                 }
             }
 
-            $class  = $namespace . $className;
+            $class  = $classNamespace . $className;
             $target = $class::target();
 
             if (!Utils::classExists($target)) {
