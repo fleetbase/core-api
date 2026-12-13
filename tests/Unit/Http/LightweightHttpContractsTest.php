@@ -262,15 +262,53 @@ test('base controller exposes stable health response contracts', function () {
     $test  = $controller->test($request);
 
     expect($hello)->toBeInstanceOf(JsonResponse::class)
-        ->and($hello->getData(true))->toHaveKeys(['message', 'version', 'fleetbase', 'ms'])
+        ->and($hello->getData(true))->toHaveKeys(['message', 'version', 'fleetbase', 'ms', 'packages'])
         ->and($hello->getData(true)['message'])->toBe('Fleetbase API')
         ->and($hello->getData(true)['version'])->toBe('v1')
         ->and($hello->getData(true)['fleetbase'])->toBe('1.6.55')
         ->and($hello->getData(true)['ms'])->toBeGreaterThan(0)
+        ->and($hello->getData(true)['packages'])->toBeArray()
+        ->and(array_keys($hello->getData(true)['packages']))->each->toStartWith('fleetbase/')
+        ->and($hello->getData(true)['packages'])->not->toHaveKey(Composer\InstalledVersions::getRootPackage()['name'])
         ->and($time->getData(true))->toHaveKey('ms')
         ->and($time->getData(true)['ms'])->toBeGreaterThan(0)
         ->and($test->getData(true))->toHaveKey('status', 'ok')
         ->and($test->getData(true))->toHaveKey('ms');
+});
+
+test('home response package versions list fleetbase packages without a leading v', function () {
+    $packages = Controller::fleetbasePackageVersions([
+        'fleetbase/fleetops-api'     => 'v0.7.5',
+        'fleetbase/core-api'         => '2.0.9',
+        'fleetbase/storefront-api'   => 'V0.5.1',
+        'fleetbase/ledger-api'       => 'dev-main',
+        'fleetbase/replaced-package' => null,
+        'fleetbase/empty-version'    => '',
+        'laravel/framework'          => 'v10.48.0',
+        'vendor/fleetbase-lookalike' => '1.0.0',
+    ]);
+
+    expect($packages)->toBe([
+        'fleetbase/core-api'       => '2.0.9',
+        'fleetbase/fleetops-api'   => '0.7.5',
+        'fleetbase/ledger-api'     => 'dev-main',
+        'fleetbase/storefront-api' => '0.5.1',
+    ]);
+});
+
+test('home response package versions are read from composer', function () {
+    $expected = [];
+    $root     = Composer\InstalledVersions::getRootPackage()['name'];
+    foreach (Composer\InstalledVersions::getInstalledPackages() as $name) {
+        $version = Composer\InstalledVersions::getPrettyVersion($name);
+        if ($name !== $root && str_starts_with($name, 'fleetbase/') && $version !== null) {
+            $expected[$name] = ltrim($version, 'vV');
+        }
+    }
+    ksort($expected);
+
+    expect($expected)->not->toBeEmpty()
+        ->and(Controller::fleetbasePackageVersions())->toBe($expected);
 });
 
 test('webhook endpoint metadata and missing id responses stay stable', function () {
