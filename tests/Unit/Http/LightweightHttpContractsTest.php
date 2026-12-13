@@ -262,18 +262,44 @@ test('base controller exposes stable health response contracts', function () {
     $test  = $controller->test($request);
 
     expect($hello)->toBeInstanceOf(JsonResponse::class)
-        ->and($hello->getData(true))->toHaveKeys(['message', 'version', 'fleetbase', 'ms', 'packages'])
+        ->and(array_keys($hello->getData(true)))->toBe(['message', 'version', 'fleetbase', 'ms'])
         ->and($hello->getData(true)['message'])->toBe('Fleetbase API')
         ->and($hello->getData(true)['version'])->toBe('v1')
         ->and($hello->getData(true)['fleetbase'])->toBe('1.6.55')
         ->and($hello->getData(true)['ms'])->toBeGreaterThan(0)
-        ->and($hello->getData(true)['packages'])->toBeArray()
-        ->and(array_keys($hello->getData(true)['packages']))->each->toStartWith('fleetbase/')
-        ->and($hello->getData(true)['packages'])->not->toHaveKey(Composer\InstalledVersions::getRootPackage()['name'])
         ->and($time->getData(true))->toHaveKey('ms')
         ->and($time->getData(true)['ms'])->toBeGreaterThan(0)
         ->and($test->getData(true))->toHaveKey('status', 'ok')
         ->and($test->getData(true))->toHaveKey('ms');
+});
+
+test('home response lists installed packages only when asked with ?packages=1', function () {
+    bind_test_container([
+        'fleetbase.api.version' => 'v1',
+        'fleetbase.version'     => '1.6.55',
+    ]);
+
+    $controller = new Controller();
+    $hello      = function (array $query) use ($controller): array {
+        $request = Request::create('/', 'GET', $query);
+        $request->attributes->set('request_start_time', microtime(true) - 0.05);
+
+        return $controller->hello($request)->getData(true);
+    };
+
+    $default = $hello([]);
+    $asked   = $hello(['packages' => '1']);
+    $askedOn = $hello(['packages' => 'true']);
+    $off     = $hello(['packages' => '0']);
+
+    expect($default)->not->toHaveKey('packages')
+        ->and($off)->not->toHaveKey('packages')
+        ->and(array_keys($asked))->toBe(['message', 'version', 'fleetbase', 'ms', 'packages'])
+        ->and($asked['fleetbase'])->toBe('1.6.55')
+        ->and($asked['packages'])->toBe(Controller::fleetbasePackageVersions())
+        ->and(array_keys($asked['packages']))->each->toStartWith('fleetbase/')
+        ->and($asked['packages'])->not->toHaveKey(Composer\InstalledVersions::getRootPackage()['name'])
+        ->and($askedOn)->toHaveKey('packages');
 });
 
 test('home response package versions list fleetbase packages without a leading v', function () {
