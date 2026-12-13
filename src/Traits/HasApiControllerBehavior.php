@@ -12,6 +12,7 @@ use Fleetbase\Support\Utils;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Redirector;
 use Illuminate\Support\Arr;
@@ -477,6 +478,11 @@ trait HasApiControllerBehavior
             $this->validateRequest($request);
             $record = $this->model->createRecordFromRequest($request, $onBeforeCallback, $onAfterCallback);
 
+            // A before or after hook that returns a JsonResponse ends the request with it.
+            if ($record instanceof JsonResponse) {
+                return $record;
+            }
+
             if (Http::isInternalRequest($request)) {
                 $this->resource::wrap($this->resourceSingularlName);
 
@@ -529,6 +535,11 @@ trait HasApiControllerBehavior
 
             $this->validateRequest($request);
             $record = $this->model->updateRecordFromRequest($request, $id, $onBeforeCallback, $onAfterCallback);
+
+            // A before or after hook that returns a JsonResponse ends the request with it.
+            if ($record instanceof JsonResponse) {
+                return $record;
+            }
 
             if (Http::isInternalRequest($request)) {
                 $this->resource::wrap($this->resourceSingularlName);
