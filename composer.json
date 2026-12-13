@@ -21,6 +21,7 @@
         "php": "^8.2",
         "aaronfrancis/fast-paginate": "^2.0",
         "aws/aws-sdk-php-laravel": "^3.7",
+        "azure-oss/storage-blob-laravel": "^2.2",
         "fleetbase/countries": "^0.9.0",
         "fleetbase/laravel-mysql-spatial": "^2.0",
         "fleetbase/twilio": "^6.0",
