@@ -22,7 +22,7 @@
         "aaronfrancis/fast-paginate": "^2.0",
         "aws/aws-sdk-php-laravel": "^3.7",
         "azure-oss/storage-blob-laravel": "^2.2",
-        "fleetbase/countries": "^0.9.0",
+        "fleetbase/countries": "^0.9.1",
         "fleetbase/laravel-mysql-spatial": "^2.0",
         "fleetbase/twilio": "^6.0",
         "giggsey/libphonenumber-for-php": "^8.13",
@@ -106,16 +106,6 @@
         "allow-plugins": {
             "pestphp/pest-plugin": true,
             "php-http/discovery": true
-        },
-        "policy": {
-            "advisories": {
-                "ignore-id": {
-                    "PKSA-s9y9-sdrj-61sj": {
-                        "on-audit": false,
-                        "reason": "colinodell/json5 parses in quadratic time (GHSA-3xg7-cw94-2qmp). fleetbase/countries 0.9.0 needs json5 ^1.0|^2.0, none of which is patched, and uses it only to read its own bundled data files, never request input. This only lifts the install block; composer audit still reports it. Remove once fleetbase/countries 0.9.1, which drops json5, is released."
-                    }
-                }
-            }
         }
     },
     "scripts": {
