@@ -33,6 +33,10 @@ return [
         'logo_url' => 'https://flb-assets.s3.ap-southeast-1.amazonaws.com/static/fleetbase-logo.png',
         'icon_url' => 'https://flb-assets.s3.ap-southeast-1.amazonaws.com/static/fleetbase-icon.png',
     ],
+    // FLEETBASE_VERSION as the build stamped it. The home response (`GET /`)
+    // reports the running version from UpdateChecker::reportedVersion() instead:
+    // this, else the console's package version (see `updates` below), and only
+    // then this default.
     'version' => env('FLEETBASE_VERSION', '0.7.1'),
 
     /*

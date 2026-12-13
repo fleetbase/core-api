@@ -249,8 +249,10 @@ afterEach(function () {
 
 test('base controller exposes stable health response contracts', function () {
     bind_test_container([
-        'fleetbase.api.version' => 'v1',
-        'fleetbase.version'     => '1.6.55',
+        'fleetbase.api.version'             => 'v1',
+        'fleetbase.version'                 => '1.6.55',
+        'fleetbase.updates.current_version' => '1.6.55',
+        'fleetbase.updates.version_file'    => null,
     ]);
 
     $controller = new Controller();
@@ -273,10 +275,35 @@ test('base controller exposes stable health response contracts', function () {
         ->and($test->getData(true))->toHaveKey('ms');
 });
 
+test('home response reports the console package version on a server without FLEETBASE_VERSION', function () {
+    $file = tempnam(sys_get_temp_dir(), 'fleetbase-console-package-');
+    file_put_contents($file, json_encode(['name' => '@fleetbase/console', 'version' => '0.9.6']));
+
+    try {
+        $container = bind_test_container([
+            'fleetbase.api.version'             => 'v1',
+            'fleetbase.version'                 => '0.7.1',
+            'fleetbase.updates.current_version' => null,
+            'fleetbase.updates.version_file'    => $file,
+        ]);
+        $container->instance('cache', new Illuminate\Cache\Repository(new Illuminate\Cache\ArrayStore()));
+        Illuminate\Support\Facades\Facade::clearResolvedInstances();
+
+        $request = Request::create('/', 'GET');
+        $request->attributes->set('request_start_time', microtime(true));
+
+        expect((new Controller())->hello($request)->getData(true)['fleetbase'])->toBe('0.9.6');
+    } finally {
+        unlink($file);
+    }
+});
+
 test('home response lists installed packages only when asked with ?packages=1', function () {
     bind_test_container([
-        'fleetbase.api.version' => 'v1',
-        'fleetbase.version'     => '1.6.55',
+        'fleetbase.api.version'             => 'v1',
+        'fleetbase.version'                 => '1.6.55',
+        'fleetbase.updates.current_version' => '1.6.55',
+        'fleetbase.updates.version_file'    => null,
     ]);
 
     $controller = new Controller();

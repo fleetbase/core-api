@@ -34,6 +34,11 @@ class UpdateChecker
     public const CACHE_KEY = 'fleetbase:update-status';
 
     /**
+     * Prefix of where the version read from the console's package file is kept.
+     */
+    public const SOURCE_VERSION_CACHE_KEY = 'fleetbase:source-version';
+
+    /**
      * The manifest Fleetbase serves, built from the public GitHub releases and
      * security advisories of fleetbase/fleetbase.
      */
@@ -71,6 +76,18 @@ class UpdateChecker
     public static function currentVersion(): ?string
     {
         return static::normalizeVersion(config('fleetbase.updates.current_version')) ?? static::versionFromSource();
+    }
+
+    /**
+     * The version the home response (`GET /`) reports in its `fleetbase` field:
+     * the running version from currentVersion(), else `fleetbase.version`
+     * (FLEETBASE_VERSION as set, or the old 0.7.1 default) when neither the build
+     * nor the console's package file says. Apps built for Fleetbase (AppHelm
+     * reads it) compare this against the minimum server version they need.
+     */
+    public static function reportedVersion(): string
+    {
+        return static::currentVersion() ?? (string) config('fleetbase.version');
     }
 
     /**
@@ -253,6 +270,11 @@ class UpdateChecker
 
     /**
      * The version of a source install, read from the console's package file.
+     *
+     * Kept in the cache so the home response, which asks on every request, does
+     * not read the file each time. The key carries the file's path, modified time
+     * and size, so an upgrade that rewrites the file is picked up straight away.
+     * When the cache can't be used the file is read directly.
      */
     protected static function versionFromSource(): ?string
     {
@@ -261,8 +283,18 @@ class UpdateChecker
             return null;
         }
 
-        $package = json_decode((string) file_get_contents($file), true);
+        $read = function () use ($file): ?string {
+            $package = json_decode((string) @file_get_contents($file), true);
 
-        return static::normalizeVersion(is_array($package) ? ($package['version'] ?? null) : null);
+            return static::normalizeVersion(is_array($package) ? ($package['version'] ?? null) : null);
+        };
+
+        $key = static::SOURCE_VERSION_CACHE_KEY . ':' . md5($file . '|' . @filemtime($file) . '|' . @filesize($file));
+
+        try {
+            return Cache::remember($key, Carbon::now()->addDay(), $read);
+        } catch (\Throwable) {
+            return $read();
+        }
     }
 }

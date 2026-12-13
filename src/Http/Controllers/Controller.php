@@ -3,6 +3,7 @@
 namespace Fleetbase\Http\Controllers;
 
 use Composer\InstalledVersions;
+use Fleetbase\Support\UpdateChecker;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Foundation\Bus\DispatchesJobs;
 use Illuminate\Foundation\Validation\ValidatesRequests;
@@ -23,7 +24,7 @@ class Controller extends BaseController
         $response = [
             'message'   => 'Fleetbase API',
             'version'   => config('fleetbase.api.version'),
-            'fleetbase' => config('fleetbase.version'),
+            'fleetbase' => UpdateChecker::reportedVersion(),
             'ms'        => microtime(true) - $request->attributes->get('request_start_time'),
         ];
 
