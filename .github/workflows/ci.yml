@@ -27,10 +27,13 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
 
+    # PHP 8.4, not 8.2: this job resolves without a lock file, and the only APNs chain without security
+    # advisories (laravel-notification-channels/apn 6, edamov/pushok 0.19, web-token/jwt-library 4) needs
+    # it. On 8.2 and 8.3 Composer is left with jwt-library 3, which has no patched release, and refuses it.
     - name: Setup PHP
       uses: shivammathur/setup-php@v2
       with:
-        php-version: '8.2'
+        php-version: '8.4'
         extensions: mbstring, xml, gd, zip, pdo_mysql, sockets, intl, bcmath, gmp 
         coverage: xdebug
 

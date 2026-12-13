@@ -1,6 +1,13 @@
 <?php
 
 use Fleetbase\Notifications\Channels\ApnChannel;
+use Fleetbase\Support\PushNotification;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository as CacheRepository;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Cache\Repository as CacheContract;
+use Illuminate\Contracts\Container\Container as ContainerContract;
+use Illuminate\Contracts\Events\Dispatcher as DispatcherContract;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Database\Eloquent\Model as EloquentModel;
 use Illuminate\Events\Dispatcher;
@@ -8,7 +15,6 @@ use Illuminate\Notifications\Events\NotificationFailed;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\Facade;
 use NotificationChannels\Apn\ApnMessage;
-use NotificationChannels\Apn\ClientFactory;
 use Pushok\AuthProviderInterface;
 use Pushok\Client as PushOkClient;
 use Pushok\Response as PushOkResponse;
@@ -27,15 +33,29 @@ class ApnChannelTestAuthProvider implements AuthProviderInterface
     }
 }
 
-class ApnChannelTestClientFactory extends ClientFactory
+/** Keeps the notifications it is given instead of sending them to Apple. */
+class ApnChannelTestClient extends PushOkClient
 {
-    public function __construct(public PushOkClient $client)
+    public array $pushed = [];
+
+    public function push(): array
+    {
+        $this->pushed = $this->getNotifications();
+
+        return array_map(fn ($notification) => new PushOkResponse(PushOkResponse::APNS_SUCCESS, 'apns-id: id', '', $notification->getDeviceToken()), $this->pushed);
+    }
+}
+
+/** A push built the way every core notification builds one, sent through the given client. */
+class ApnChannelTestCorePush extends Notification
+{
+    public function __construct(private PushOkClient $client)
     {
     }
 
-    public function instance(): PushOkClient
+    public function toApn($notifiable): ApnMessage
     {
-        return $this->client;
+        return PushNotification::createApnMessage('Dispatch', 'New order', ['order' => 'order-1'], 'open_order', 'order_ping')->via($this->client);
     }
 }
 
@@ -144,7 +164,23 @@ function apn_channel(array &$failed = []): ApnChannelHarness
         $failed[] = $event->data;
     });
 
-    return new ApnChannelHarness(new ApnChannelTestClientFactory(new PushOkClient(new ApnChannelTestAuthProvider(), true)), $events);
+    // The package's constructor takes a client factory in laravel-notification-channels/apn 5 and a container
+    // and an adapter in 6. Of what it sets, the harness only reads the events.
+    $channel = (new ReflectionClass(ApnChannelHarness::class))->newInstanceWithoutConstructor();
+    (fn () => $this->events = $events)->call($channel);
+
+    return $channel;
+}
+
+/** A container with what Laravel gives the channel's constructor, in apn 5 (a cache, for its client factory) and in 6. */
+function apn_channel_container(): Container
+{
+    $container = new Container();
+    $container->instance(ContainerContract::class, $container);
+    $container->instance(DispatcherContract::class, new Dispatcher());
+    $container->instance(CacheContract::class, new CacheRepository(new ArrayStore()));
+
+    return $container;
 }
 
 afterEach(function () {
@@ -203,4 +239,39 @@ test('the apn channel sends through the configured service when devices cannot b
         ->and($responses)->toHaveCount(2)
         ->and($GLOBALS['apn_channel_reported'])->toHaveCount(1)
         ->and($GLOBALS['apn_channel_reported'][0])->toBeInstanceOf(Illuminate\Database\QueryException::class);
+});
+
+test('the apn channel is built by the container and turns a core push into the payload apple expects', function () {
+    apn_channel_fixture();
+    $client  = new ApnChannelTestClient(new ApnChannelTestAuthProvider(), true);
+    $channel = apn_channel_container()->make(ApnChannel::class);
+
+    $responses = $channel->send(new ApnChannelTestNotifiable(['token-store']), new ApnChannelTestCorePush($client));
+
+    expect($responses)->toHaveCount(1)
+        ->and($client->pushed)->toHaveCount(1)
+        ->and($client->pushed[0]->getDeviceToken())->toBe('token-store')
+        ->and(json_decode($client->pushed[0]->getPayload()->toJson(), true))->toBe([
+            'aps' => [
+                'alert'    => ['title' => 'Dispatch', 'body' => 'New order'],
+                'badge'    => 1,
+                'category' => 'order_ping',
+            ],
+            'order'  => 'order-1',
+            'action' => ['action' => 'open_order', 'params' => ['order' => 'order-1']],
+        ]);
+});
+
+test('a message that names no client goes through the client of the install', function () {
+    apn_channel_fixture();
+    $channel = apn_channel();
+
+    $channel->send(new ApnChannelTestNotifiable(['token-store']), new ApnChannelTestNotification());
+    config(['broadcasting.connections.apn.production' => false]);
+    $channel->send(new ApnChannelTestNotifiable(['token-store']), new ApnChannelTestNotification());
+
+    expect($channel->sent)->toBe([
+        ['production' => true, 'tokens' => ['token-store']],
+        ['production' => false, 'tokens' => ['token-store']],
+    ]);
 });

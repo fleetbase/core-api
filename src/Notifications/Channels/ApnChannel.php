@@ -47,7 +47,10 @@ class ApnChannel extends BaseApnChannel
 
             try {
                 // The configured service for most; Apple's sandbox for devices that registered as development builds.
-                $client    = $production === null ? ($message->client ?? $this->factory->instance()) : PushNotification::getApnClient($production);
+                // A message that names no client gets the install's own (PushNotification::getApnClient()), not the
+                // package's: its client factory is gone in laravel-notification-channels/apn 6, and this one reads the
+                // key the settings screen stores.
+                $client    = $production === null ? ($message->client ?? PushNotification::getApnClient()) : PushNotification::getApnClient($production);
                 $responses = array_merge($responses, $this->sendNotifications($client, $message, $group));
             } catch (\Throwable $e) {
                 report($e);

@@ -971,3 +971,134 @@ test('an oauth signup cannot create a second account with an email that is alrea
             return $factory->make($data, $rules)->fails();
         })())->toBeFalse();
 });
+
+/**
+ * Records the emails fleetbase:create-admin would send, or fails like a broken mail server.
+ */
+class FirstAccountNotificationsFake implements Illuminate\Contracts\Notifications\Dispatcher
+{
+    /** @var array<int, array{0: mixed, 1: object}> */
+    public array $sent = [];
+
+    public bool $fail = false;
+
+    public function send($notifiables, $notification)
+    {
+        if ($this->fail) {
+            throw new RuntimeException('mail server down');
+        }
+
+        $this->sent[] = [$notifiables, $notification];
+    }
+
+    public function sendNow($notifiables, $notification, ?array $channels = null)
+    {
+        $this->send($notifiables, $notification);
+    }
+}
+
+function first_account_setup(): array
+{
+    $capsule = onboard_controller_database();
+    config(['fleetbase.console.host' => 'console.fleetbase.test', 'fleetbase.console.secure' => true]);
+    $mail = new FirstAccountNotificationsFake();
+    app()->instance(Illuminate\Contracts\Notifications\Dispatcher::class, $mail);
+
+    return [$capsule, $mail];
+}
+
+function first_account_mail_text(Illuminate\Notifications\Messages\MailMessage $mail): string
+{
+    return implode("\n", array_merge([$mail->subject, $mail->greeting], $mail->introLines, [$mail->actionText, $mail->actionUrl]));
+}
+
+test('first account service knows whether an organization or the same admin already exists', function () {
+    [$capsule] = first_account_setup();
+    $accounts  = new Fleetbase\Services\FirstAccountService();
+
+    expect($accounts->organizationExists())->toBeFalse()
+        ->and($accounts->adminExists('ada@example.test'))->toBeFalse();
+
+    onboard_controller_seed_user($capsule, ['type' => 'admin']);
+
+    expect($accounts->organizationExists())->toBeTrue()
+        ->and($accounts->adminExists('ada@example.test'))->toBeTrue()
+        ->and($accounts->adminExists('someone@example.test'))->toBeFalse();
+});
+
+test('first account service creates a verified admin with a password and emails a sign-in link', function () {
+    [$capsule, $mail] = first_account_setup();
+    Carbon::setTestNow(Carbon::parse('2026-12-11 09:00:00', 'UTC'));
+
+    $user    = (new Fleetbase\Services\FirstAccountService())->createFirstAdmin('Ada Lovelace', 'ada@example.test', 'Parcel Co', 'Str0ng!Pass', true, 'Asia/Singapore');
+    $company = Company::where('name', 'Parcel Co')->first();
+
+    expect($user->type)->toBe('admin')
+        ->and($user->status)->toBe('active')
+        ->and($user->timezone)->toBe('Asia/Singapore')
+        ->and($user->email_verified_at->toDateTimeString())->toBe('2026-12-11 09:00:00')
+        ->and($user->company_uuid)->toBe($company->uuid)
+        ->and($company->owner_uuid)->toBe($user->uuid)
+        ->and($company->onboarding_completed_at)->not->toBeNull()
+        ->and($capsule->getConnection('mysql')->table('verification_codes')->count())->toBe(0)
+        ->and($mail->sent)->toHaveCount(1)
+        ->and($mail->sent[0][1])->toBeInstanceOf(Fleetbase\Notifications\FirstAdminReady::class);
+
+    $notification = $mail->sent[0][1];
+    $text         = first_account_mail_text($notification->toMail($user));
+
+    expect($notification->via($user))->toBe(['mail'])
+        ->and($notification->toArray($user))->toBe(['organization' => 'Parcel Co'])
+        ->and($text)->toContain('Your Fleetbase is ready')
+        ->and($text)->toContain('Hello, Ada Lovelace')
+        ->and($text)->toContain('administrator of Parcel Co')
+        ->and($text)->toContain('https://console.fleetbase.test/auth/login')
+        ->and($text)->not->toContain('Str0ng!Pass');
+});
+
+test('first account service emails a link to set a password when none was given', function () {
+    [$capsule, $mail] = first_account_setup();
+    Carbon::setTestNow(Carbon::parse('2026-12-11 09:00:00', 'UTC'));
+
+    $user = (new Fleetbase\Services\FirstAccountService())->createFirstAdmin('Ada Lovelace', 'ada@example.test', 'Parcel Co', null, true);
+    $code = $capsule->getConnection('mysql')->table('verification_codes')->first();
+
+    expect($code->subject_uuid)->toBe($user->uuid)
+        ->and($code->for)->toBe('password_reset')
+        ->and(Carbon::parse($code->expires_at)->toDateTimeString())->toBe('2026-12-12 09:00:00')
+        ->and($mail->sent)->toHaveCount(1)
+        ->and($mail->sent[0][1])->toBeInstanceOf(Fleetbase\Notifications\FirstAdminSetPassword::class);
+
+    $notification = $mail->sent[0][1];
+    $text         = first_account_mail_text($notification->toMail($user));
+
+    expect($notification->via($user))->toBe(['mail'])
+        ->and($notification->toArray($user))->toBe(['code' => $notification->verificationCode->code])
+        ->and($notification->url)->toContain('https://console.fleetbase.test/auth/reset-password/' . $code->uuid)
+        ->and($text)->toContain('Set your password for Fleetbase')
+        ->and($text)->toContain('administrator of Parcel Co')
+        ->and($text)->toContain('works for 24 hours')
+        ->and($text)->toContain('Your code: ' . $notification->verificationCode->code);
+});
+
+test('first account service sends nothing without notify', function () {
+    [, $mail] = first_account_setup();
+
+    $user = (new Fleetbase\Services\FirstAccountService())->createFirstAdmin('Ada Lovelace', 'ada@example.test', 'Parcel Co', 'Str0ng!Pass', false);
+
+    expect($user->type)->toBe('admin')
+        ->and($user->timezone)->toBe(date_default_timezone_get())
+        ->and($mail->sent)->toBe([]);
+});
+
+test('first account service keeps nothing when the email cannot be sent', function () {
+    [$capsule, $mail] = first_account_setup();
+    $mail->fail       = true;
+
+    expect(fn () => (new Fleetbase\Services\FirstAccountService())->createFirstAdmin('Ada Lovelace', 'ada@example.test', 'Parcel Co', null, true))
+        ->toThrow(RuntimeException::class, 'mail server down');
+
+    expect($capsule->getConnection('mysql')->table('companies')->count())->toBe(0)
+        ->and($capsule->getConnection('mysql')->table('users')->count())->toBe(0)
+        ->and($capsule->getConnection('mysql')->table('verification_codes')->count())->toBe(0);
+});

@@ -1,20 +1,20 @@
-> v2.0.6 ~ "Platform token sign-in for instance apps"
+> v2.0.8 ~ "The first account, made during the install"
 
-# v2.0.6 — Platform token sign-in for instance apps
+# v2.0.8 — The first account, made during the install
 
 ## Added
 
-- **A middleware group for the routes an app calls before its user signs in: `fleetbase.api-or-platform`.** It is `fleetbase.api` that also accepts the instance's platform token (`flb_platform_…`). An app built for the whole instance, such as Navigator, has no organization until its user signs in, so it can present the platform token on these routes instead of one organization's API key. API keys and access tokens work on them as before.
-  - `AuthenticateApiOrPlatformToken` checks a bearer token that starts with `flb_platform_` against the platform token and answers 401 if it is wrong; it is never tried as an API key. Any other credential goes to `AuthenticateOnceWithBasicAuth` unchanged.
-  - A request that authenticated with the platform token has no organization and no user. `PlatformApi::authenticated($request)` tells a controller which kind it is handling.
-  - New helpers: `PlatformApi::isPlatformToken()`, `PlatformApi::markAuthenticated()`, `PlatformApi::TOKEN_PREFIX`.
-  - **The platform token ships inside apps, so treat it as public.** Only put a route in this group if it is safe for anyone to call.
+- **`fleetbase:create-admin` creates the first organization and its administrator from the command line**, so an installer can do it before the console is opened and the sign-up page is never left open to whoever finds a new server first.
+  - `php artisan fleetbase:create-admin --name="Ada Lovelace" --email=ada@example.com --organization="Parcel Co" --password-stdin` reads the password from standard input, so it never appears in the process list.
+  - The password follows the onboarding form's rules: at least 8 characters, upper and lower case letters, a number and a symbol.
+  - `--notify` emails the administrator. With a password, the email is a sign-in link. Without one, it's a link to set a password, valid for 24 hours. A password is never sent by email. Without `--notify` a password is required.
+  - The account is created as onboarding creates it: an organization marked as onboarded, an administrator who owns it with the Administrator role, and a verified email. `--timezone` sets the user's timezone.
+  - Exit codes: `0` created, or the same administrator already exists, so a rerun is safe. `1` the input isn't valid or the email couldn't be sent, and nothing was created. `2` Fleetbase already has an organization, and nothing was created.
 
-## Fixed
+## Changed
 
-- **Requests carrying the platform token are rate limited per client address.** The limiter keys on the presented credential, and every installed app presents the same platform token, so they all shared one bucket: one busy or hostile client could lock every user out. An API key is still one bucket wherever it is sent from. The API consumers view lists these requests as **Platform token**.
-- **A use of the platform token is written down at most once every five minutes.** `PlatformApi::markUsed()` saved `last_used_at` on every request, and each save clears the system settings cache.
+- **Onboarding and `fleetbase:create-admin` share one way of creating the first account** (`FirstAccountService`). What onboarding creates is unchanged.
 
 ## Upgrade Steps
 
-- No migration. `fleetbase.platform-api` and `fleetbase.api` are unchanged.
+- No migration. The onboarding form still works as before when no account was made during the install.
