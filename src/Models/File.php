@@ -151,7 +151,7 @@ class File extends Model
     /**
      * Get the URL for the file.
      *
-     * If the file is stored on S3, a temporary signed URL will be generated.
+     * If the file is stored on S3, Google Cloud Storage or Azure Blob, a temporary signed URL will be generated.
      * If the file is stored locally, the asset URL will be returned.
      *
      * @return string the URL for the file
@@ -162,7 +162,7 @@ class File extends Model
         /** @var Storage $filesystem */
         $filesystem = $this->getFilesystem();
 
-        if ($disk === 's3' || $disk === 'gcs') {
+        if (in_array($disk, ['s3', 'gcs', 'azure'], true)) {
             return static::cachedTemporaryUrl($filesystem, $this->path, "file_url_{$this->uuid}");
         }
 

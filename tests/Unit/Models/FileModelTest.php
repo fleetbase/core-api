@@ -358,6 +358,22 @@ it('resolves cached temporary urls and reads stored contents through the configu
     expect($file->url)->toBe('https://cdn.example.test/cached-report.csv');
 });
 
+it('signs urls for files kept on azure blob storage', function () {
+    $filesystem = bind_file_model_filesystem([
+        'filesystems.default' => 'azure',
+    ]);
+
+    $file = new File();
+    $file->setRawAttributes([
+        'uuid' => 'file-azure',
+        'disk' => 'azure',
+        'path' => 'uploads/photo.png',
+    ], true);
+
+    expect($file->url)->toBe('https://azure.example.test/uploads/photo.png?temporary=1')
+        ->and($filesystem->disk('azure')->temporaryUrls)->toHaveKey('uploads/photo.png');
+});
+
 it('extracts object keys only from urls that point into the configured s3 bucket', function () {
     bind_file_model_filesystem([
         'filesystems.disks.s3.bucket' => 'example-media',

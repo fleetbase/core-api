@@ -484,7 +484,7 @@ class VerificationCode extends Model
         // Send SMS using SmsService with automatic provider routing
         if ($destination && !$fictional) {
             try {
-                $smsService = new SmsService();
+                $smsService = app(SmsService::class);
                 $smsService->send($destination, $message, $smsOptions, $provider);
             } catch (\Throwable $e) {
                 // Log error but don't fail the verification code generation

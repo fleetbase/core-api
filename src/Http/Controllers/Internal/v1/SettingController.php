@@ -592,7 +592,7 @@ class SettingController extends Controller
         $result          = null;
 
         try {
-            $result = (new SmsService())->send($phone, $message, ['purpose' => 'admin_test'], $provider);
+            $result = app(SmsService::class)->send($phone, $message, ['purpose' => 'admin_test'], $provider);
             if (is_array($result) && data_get($result, 'success') === false) {
                 $status          = 'error';
                 $responseMessage = data_get($result, 'error', 'SMS provider returned an error.');
@@ -891,7 +891,7 @@ class SettingController extends Controller
             'defaultProvider' => config('sms.default_provider', SmsService::PROVIDER_TWILIO),
             'routingRules'    => config('sms.routing_rules', []),
             'providers'       => $providers,
-            'available'       => (new SmsService())->getAvailableProviders(),
+            'available'       => app(SmsService::class)->getAvailableProviders(),
         ];
     }
 
