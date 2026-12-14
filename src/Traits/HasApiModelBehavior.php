@@ -24,7 +24,9 @@ use Illuminate\Support\Str;
  * There is deliberately no global tenant scope behind this trait. Every lookup
  * that can reach a tenant-owned record carries its own explicit `company_uuid`
  * clause, and that clause is the whole protection — not a backup for something
- * else. Do not remove one on the assumption that a scope covers it.
+ * else. Do not remove one on the assumption that a scope covers it. The list
+ * path gets its clause from applyListTenantScope() unless the model's HTTP
+ * filter scopes tenants itself.
  *
  * A global `CompanyScope` was tried and removed: it could not apply during
  * console execution (queue workers, scheduler, artisan) or when no session
@@ -883,6 +885,10 @@ trait HasApiModelBehavior
         // This MUST run before the fast path check to ensure data isolation
         $builder = $this->applyCustomFilters($request, $builder);
 
+        // Tenant constraint for the list path. Runs before the fast path for the
+        // same reason as the filters above.
+        $builder = $this->applyListTenantScope($request, $builder);
+
         // PERFORMANCE OPTIMIZATION: Check if this is a simple query (no filters, sorts, or relationships)
         // This avoids unnecessary method calls for the most common case
         $hasFilters       = $request->has('filters') || count($request->except(['limit', 'offset', 'page', 'sort', 'order'])) > 0;
@@ -915,6 +921,77 @@ trait HasApiModelBehavior
         }
 
         return $builder;
+    }
+
+    /**
+     * Scopes a list query to the caller's company unless the model's HTTP filter does it.
+     *
+     * The list path (queryRecord, queryFromRequest, the cached variant and
+     * searchRecordFromRequest) used to rely only on the filter's
+     * queryForInternal()/queryForPublic(). A model with a `company_uuid` column and
+     * no such method listed every company's records (GHSA-75qm-9x4x-rcg8).
+     *
+     * When the filter defines the method for this kind of request, the filter owns
+     * tenant scoping: some filters deliberately widen it (roles and policies include
+     * shared records with no company, users are matched by membership). Otherwise
+     * the explicit `company_uuid` clause applies, as in getById(). No global scope
+     * backs this up.
+     *
+     * @param Request                               $request the HTTP request
+     * @param \Illuminate\Database\Eloquent\Builder $builder the list query
+     *
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function applyListTenantScope(Request $request, $builder)
+    {
+        $companyUuid = session('company');
+        if (!$companyUuid || !$this->isColumn('company_uuid')) {
+            return $builder;
+        }
+
+        if ($this->httpFilterScopesTenant($request)) {
+            return $builder;
+        }
+
+        // Group what is already there, so a top-level orWhere added by a filter
+        // parameter or a directive cannot bypass the clause.
+        $query = $builder->getQuery();
+        if (!empty($query->wheres)) {
+            $nested                    = $query->forNestedWhere();
+            $nested->wheres            = $query->wheres;
+            $nested->bindings['where'] = $query->bindings['where'];
+            $query->wheres             = [];
+            $query->bindings['where']  = [];
+            $query->addNestedWhereQuery($nested);
+        }
+
+        $builder->where($this->qualifyColumn('company_uuid'), $companyUuid);
+
+        return $builder;
+    }
+
+    /**
+     * Whether the model's HTTP filter scopes this request to a tenant itself.
+     *
+     * Mirrors Filter::apply(): queryForInternal() runs for internal requests and
+     * queryForPublic() for public API requests.
+     */
+    protected function httpFilterScopesTenant(Request $request): bool
+    {
+        $filter = Resolve::httpFilterForModel($this, $request);
+        if (!$filter) {
+            return false;
+        }
+
+        if (Http::isInternalRequest($request)) {
+            return method_exists($filter, 'queryForInternal');
+        }
+
+        if (Http::isPublicRequest($request)) {
+            return method_exists($filter, 'queryForPublic');
+        }
+
+        return false;
     }
 
     /**
