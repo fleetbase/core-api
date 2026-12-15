@@ -45,14 +45,24 @@ namespace Fleetbase\Tests\WebhookFixtures {
     {
         public static array $events = [];
 
+        /**
+         * When set, recording an event of this class throws, as a failing log writer would.
+         */
+        public static ?string $failFor = null;
+
         public static function reset(): void
         {
-            static::$events = [];
+            static::$events  = [];
+            static::$failFor = null;
         }
 
         public static function record(mixed $event = null): mixed
         {
             static::$events[] = $event;
+
+            if (static::$failFor !== null && $event instanceof static::$failFor) {
+                throw new \RuntimeException('SQLSTATE[23000]: Integrity constraint violation: webhook_request_logs_api_event_uuid_foreign');
+            }
 
             return $event;
         }
@@ -460,6 +470,45 @@ namespace {
             ->and($event->errorType)->toBeNull()
             ->and($event->errorMessage)->toBeNull()
             ->and($event->uuid)->toBe('webhook-call-1');
+    });
+
+    test('webhook job never releases or fails a delivered webhook when recording the success fails', function () {
+        webhook_test_container();
+        WebhookJobEventRecorder::reset();
+        WebhookJobEventRecorder::$failFor = WebhookCallSucceededEvent::class;
+
+        $job                          = new InspectableWebhookJob();
+        $job->httpVerb                = 'POST';
+        $job->webhookUrl              = 'https://example.test/hooks/orders';
+        $job->payload                 = ['event' => 'order.updated'];
+        $job->headers                 = [];
+        $job->meta                    = ['webhook_uuid' => 'webhook-1'];
+        $job->tags                    = [];
+        $job->uuid                    = 'webhook-call-log-failure';
+        $job->tries                   = 3;
+        $job->attempt                 = 1;
+        $job->requestTimeout          = 8;
+        $job->verifySsl               = true;
+        $job->throwExceptionOnFailure = true;
+        $job->backoffStrategyClass    = ConfiguredBackoffStrategy::class;
+        $job->nextResponse            = new Response(200, [], 'ok');
+
+        // the job must finish normally: an exception here would make the worker retry and deliver again
+        $job->handle();
+
+        $logged = collect(app('log')->entries)->firstWhere(0, 'error');
+
+        expect($job->createdRequests)->toHaveCount(1)
+            ->and($job->releasedFor)->toBe([])
+            ->and($job->failedWith)->toBeNull()
+            ->and($job->deleted)->toBeFalse()
+            ->and(WebhookJobEventRecorder::$events)->toHaveCount(1)
+            ->and(WebhookJobEventRecorder::$events[0])->toBeInstanceOf(WebhookCallSucceededEvent::class)
+            ->and($logged)->not->toBeNull()
+            ->and($logged[1])->toContain('Webhook was delivered but recording the successful delivery failed')
+            ->and($logged[1])->toContain('Integrity constraint violation')
+            ->and($logged[2]['webhook_uuid'])->toBe('webhook-1')
+            ->and($logged[2]['call_uuid'])->toBe('webhook-call-log-failure');
     });
 
     test('webhook job real client path builds request options and captures transfer stats', function () {
