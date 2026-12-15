@@ -41,10 +41,14 @@ class SocketChannelRegistry
      * User and API principals are allowed when the model belongs to their company. Driver and
      * customer principals are allowed only when $narrow (fn (SocketPrincipal $p, $model): bool)
      * says so; without it they are denied. Every other kind is denied.
+     *
+     * With $narrowUsers, user principals are held to $narrow as well (on top of the company
+     * match), for channels such as chats that only their participants may follow. API
+     * credentials keep company-wide access.
      */
-    public function registerModel(string $prefix, string $modelClass, ?callable $narrow = null): void
+    public function registerModel(string $prefix, string $modelClass, ?callable $narrow = null, bool $narrowUsers = false): void
     {
-        $this->register($prefix, new ModelChannelResolver($modelClass, $narrow));
+        $this->register($prefix, new ModelChannelResolver($modelClass, $narrow, $narrowUsers));
     }
 
     /**

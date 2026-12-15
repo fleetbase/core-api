@@ -44,7 +44,7 @@ test('every token route answers 404 while socket authentication is not configure
     $controller = new SocketAuthController();
     $request    = socket_auth_controller_request('/int/v1/socket/token');
 
-    foreach ([$controller->token($request), $controller->apiToken($request), $controller->systemToken($request)] as $response) {
+    foreach ([$controller->token($request), $controller->apiToken($request)] as $response) {
         expect($response->getStatusCode())->toBe(404)
             ->and($response->getData(true))->toBe(['error' => 'Not Found']);
     }
@@ -108,15 +108,10 @@ test('api clients receive an api, user or registered principal token', function 
         ->and($anonymous->getStatusCode())->toBe(401);
 });
 
-test('platform callers receive a short lived system token', function () {
-    SocketAuthFixtures::container();
-
-    $response  = (new SocketAuthController())->systemToken(socket_auth_controller_request('/v1/socket/token'));
-    $principal = socket_auth_controller_principal($response);
-
-    expect($response->getStatusCode())->toBe(200)
-        ->and($response->getData(true)['expires_in'])->toBe(300)
-        ->and($principal->isSystem())->toBeTrue();
+test('no controller action hands out a system token', function () {
+    // A system principal follows every channel of every company; the platform token that
+    // ships inside client apps must not be enough to get one.
+    expect(method_exists(SocketAuthController::class, 'systemToken'))->toBeFalse();
 });
 
 test('the authorize endpoint re-verifies the token and answers with a cacheable decision', function () {

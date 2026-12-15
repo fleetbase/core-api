@@ -15,9 +15,13 @@ use Illuminate\Http\Request;
 use Laravel\Sanctum\PersonalAccessToken;
 
 /**
- * Socket token minting for console, API and platform clients, and the channel authorize
- * and config endpoints the socket server calls. Every action answers 404 while
+ * Socket token minting for console and API clients, and the channel authorize and config
+ * endpoints the socket server calls. Every token action answers 404 while
  * SOCKETCLUSTER_AUTH_KEY is unset, which clients read as "connect anonymously".
+ *
+ * No route mints a system token: a system principal may follow every channel of every
+ * company, and the only credential a platform route asks for is the platform token that
+ * ships inside client apps.
  */
 class SocketAuthController extends Controller
 {
@@ -73,18 +77,6 @@ class SocketAuthController extends Controller
         }
 
         return response()->json(SocketToken::issue(SocketPrincipal::forApiCredential($credential)));
-    }
-
-    /**
-     * A system token for a platform API caller.
-     */
-    public function systemToken(Request $request)
-    {
-        if (!SocketToken::enabled()) {
-            return static::disabled();
-        }
-
-        return response()->json(SocketToken::issue(SocketPrincipal::system()));
     }
 
     /**

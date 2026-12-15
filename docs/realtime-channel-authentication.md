@@ -28,6 +28,8 @@ $registry = app(SocketChannelRegistry::class);
 // `order.{uuid|public_id}`: users and API credentials of the order's company; drivers only when $narrow agrees.
 $registry->registerModel('order', Order::class, fn (SocketPrincipal $p, Order $order) => $p->kind === 'driver' && $p->owns((string) $order->driver_assigned_uuid));
 
+// Pass true as the fourth argument to hold users to $narrow as well, as core does for chats.
+
 // Anything else: fn (SocketPrincipal $p, string $id, string $channel): bool
 $registry->register('fleet', fn (SocketPrincipal $p, string $id, string $channel) => /* ... */ false);
 
