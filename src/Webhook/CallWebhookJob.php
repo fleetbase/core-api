@@ -16,6 +16,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class CallWebhookJob implements ShouldQueue
@@ -78,10 +79,6 @@ class CallWebhookJob implements ShouldQueue
             if (!Str::startsWith($this->response->getStatusCode(), 2)) {
                 throw new \Exception('Webhook call failed');
             }
-
-            $this->dispatchEvent(WebhookCallSucceededEvent::class);
-
-            return;
         } catch (\Exception $exception) {
             if ($exception instanceof RequestException) {
                 $this->response     = $exception->getResponse();
@@ -110,6 +107,33 @@ class CallWebhookJob implements ShouldQueue
 
                 $this->throwExceptionOnFailure ? $this->fail($exception) : $this->delete();
             }
+
+            return;
+        }
+
+        // The endpoint has accepted the delivery at this point. The success event only records
+        // that fact, so it runs outside the delivery try block: a failure while recording must not
+        // be treated as a failed delivery, release the job and send the same webhook again.
+        $this->dispatchSucceededEvent();
+    }
+
+    /**
+     * Record a delivered webhook without letting a recording failure reach the queue worker.
+     *
+     * An exception thrown from here would fail the job, and the worker would retry it and send the
+     * webhook again. The delivery already happened, so the error is logged and the job finishes.
+     */
+    protected function dispatchSucceededEvent(): void
+    {
+        try {
+            $this->dispatchEvent(WebhookCallSucceededEvent::class);
+        } catch (\Throwable $exception) {
+            Log::error('Webhook was delivered but recording the successful delivery failed; the webhook will not be sent again: ' . $exception->getMessage(), [
+                'webhook_url'  => $this->webhookUrl,
+                'webhook_uuid' => $this->meta['webhook_uuid'] ?? null,
+                'call_uuid'    => $this->uuid,
+                'exception'    => get_class($exception),
+            ]);
         }
     }
 

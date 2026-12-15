@@ -236,6 +236,11 @@ namespace {
         public ?EloquentModel $record  = null;
         public ?JsonResource $resource = null;
 
+        /**
+         * The connection the default model connection pointed at each time the event's model was read.
+         */
+        public static array $modelRecordConnections = [];
+
         public static function fake(array $properties, ?EloquentModel $record = null, ?JsonResource $resource = null): self
         {
             $reflection = new ReflectionClass(self::class);
@@ -254,6 +259,8 @@ namespace {
 
         public function getModelRecord(): ?EloquentModel
         {
+            static::$modelRecordConnections[] = [config('database.default'), config('fleetbase.connection.db')];
+
             return $this->record;
         }
 
@@ -438,8 +445,14 @@ namespace {
             ['uuid' => 'webhook-enabled', 'company_uuid' => 'company-uuid', 'url' => 'https://hooks.example.test/events', 'mode' => 'live', 'events' => json_encode(['order.updated']), 'status' => 'enabled', 'created_at' => $now, 'updated_at' => $now],
             ['uuid' => 'webhook-other-event', 'company_uuid' => 'company-uuid', 'url' => 'https://hooks.example.test/skipped-event', 'mode' => 'live', 'events' => json_encode(['order.deleted']), 'status' => 'enabled', 'created_at' => $now, 'updated_at' => $now],
             ['uuid' => 'webhook-disabled', 'company_uuid' => 'company-uuid', 'url' => 'https://hooks.example.test/disabled', 'mode' => 'live', 'events' => json_encode([]), 'status' => 'disabled', 'created_at' => $now, 'updated_at' => $now],
-            ['uuid' => 'webhook-sandbox', 'company_uuid' => 'company-uuid', 'url' => 'https://hooks.example.test/sandbox', 'mode' => 'sandbox', 'events' => json_encode([]), 'status' => 'enabled', 'created_at' => $now, 'updated_at' => $now],
             ['uuid' => 'webhook-other-company', 'company_uuid' => 'other-company', 'url' => 'https://hooks.example.test/other-company', 'mode' => 'live', 'events' => json_encode([]), 'status' => 'enabled', 'created_at' => $now, 'updated_at' => $now],
+            // a test mode endpoint left in the live database must never receive sandbox events
+            ['uuid' => 'webhook-live-db-test-mode', 'company_uuid' => 'company-uuid', 'url' => 'https://hooks.example.test/live-db-test-mode', 'mode' => 'test', 'events' => json_encode([]), 'status' => 'enabled', 'created_at' => $now, 'updated_at' => $now],
+        ]);
+        // endpoints created while the console is in sandbox mode, or with a test key, live in the sandbox database
+        $capsule->getConnection('sandbox')->table('webhook_endpoints')->insert([
+            ['uuid' => 'webhook-sandbox', 'company_uuid' => 'company-uuid', 'url' => 'https://hooks.example.test/sandbox', 'mode' => 'test', 'events' => json_encode([]), 'status' => 'enabled', 'created_at' => $now, 'updated_at' => $now],
+            ['uuid' => 'webhook-sandbox-db-live-mode', 'company_uuid' => 'company-uuid', 'url' => 'https://hooks.example.test/sandbox-db-live-mode', 'mode' => 'live', 'events' => json_encode([]), 'status' => 'enabled', 'created_at' => $now, 'updated_at' => $now],
         ]);
         foreach (['mysql', 'sandbox'] as $connectionName) {
             $capsule->getConnection($connectionName)->table('api_credentials')->insert([
@@ -475,6 +488,7 @@ namespace {
 
     afterEach(function () {
         ResourceLifecycleWebhookListenerSessionSpyResource::reset();
+        ResourceLifecycleWebhookListenerEvent::$modelRecordConnections = [];
         session()->flush();
         Carbon::setTestNow();
         EloquentModel::clearBootedModels();
@@ -757,6 +771,58 @@ namespace {
             ->and($log->status)->toBe('failed')
             ->and(json_decode($log->headers, true))->toBe(['Content-Type' => ['application/json']])
             ->and(json_decode($log->meta, true)['exception_message'])->toBe('Webhook dispatch failed');
+    });
+
+    test('resource lifecycle webhook listener keeps sandbox events in the sandbox database and sends them to test mode endpoints only', function (string $apiEnvironment) {
+        [$capsule, $bus] = resource_lifecycle_webhook_listener_database();
+
+        // a queue worker starts on the live connection; the sandbox switch made by the request is gone
+        expect(config('database.default'))->toBe('mysql')
+            ->and(config('fleetbase.connection.db'))->toBe('mysql');
+
+        (new SendResourceLifecycleWebhook())->handle(resource_lifecycle_webhook_listener_event([
+            'apiEnvironment' => $apiEnvironment,
+            'isSandbox'      => true,
+        ]));
+
+        $sandboxEvents = $capsule->getConnection('sandbox')->table('api_events')->get();
+
+        expect($capsule->getConnection('mysql')->table('api_events')->count())->toBe(0)
+            ->and($sandboxEvents)->toHaveCount(1)
+            ->and($bus->jobs)->toHaveCount(1)
+            ->and($bus->jobs[0]->meta['webhook_uuid'])->toBe('webhook-sandbox')
+            ->and($bus->jobs[0]->webhookUrl)->toBe('https://hooks.example.test/sandbox')
+            ->and($bus->jobs[0]->meta['api_event_uuid'])->toBe($sandboxEvents[0]->uuid)
+            ->and($bus->jobs[0]->meta['is_sandbox'])->toBeTrue()
+            ->and($bus->jobs[0]->meta['db_connection'])->toBe('sandbox')
+            // the event's model is read from the sandbox database too
+            ->and(ResourceLifecycleWebhookListenerEvent::$modelRecordConnections)->toBe([['sandbox', 'sandbox']])
+            // and the worker is handed back on the live connection for the next job
+            ->and(config('database.default'))->toBe('mysql')
+            ->and(config('fleetbase.connection.db'))->toBe('mysql');
+    })->with([
+        'console request in sandbox mode' => ['live'],
+        'test mode api key'               => ['test'],
+    ]);
+
+    test('resource lifecycle webhook listener keeps live events in the live database and sends them to live endpoints only', function () {
+        [$capsule, $bus] = resource_lifecycle_webhook_listener_database();
+
+        // a worker left on the sandbox connection must not pull a live event into sandbox
+        config(['database.default' => 'sandbox', 'fleetbase.connection.db' => 'sandbox']);
+
+        (new SendResourceLifecycleWebhook())->handle(resource_lifecycle_webhook_listener_event([
+            'apiEnvironment' => 'live',
+            'isSandbox'      => false,
+        ]));
+
+        expect($capsule->getConnection('sandbox')->table('api_events')->count())->toBe(0)
+            ->and($capsule->getConnection('mysql')->table('api_events')->count())->toBe(1)
+            ->and(collect($bus->jobs)->map(fn ($job) => $job->meta['webhook_uuid'])->all())->toBe(['webhook-enabled'])
+            ->and($bus->jobs[0]->meta['db_connection'])->toBe('mysql')
+            ->and(ResourceLifecycleWebhookListenerEvent::$modelRecordConnections)->toBe([['mysql', 'mysql']])
+            ->and(config('database.default'))->toBe('sandbox')
+            ->and(config('fleetbase.connection.db'))->toBe('sandbox');
     });
 
     test('resource lifecycle webhook listener logs failed dispatches with api credential context', function () {

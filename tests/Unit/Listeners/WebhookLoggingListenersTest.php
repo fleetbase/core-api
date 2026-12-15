@@ -329,3 +329,50 @@ it('classifies final webhook attempts by response status and handles missing res
         ->and($rows[1]->api_credential_uuid)->toBeNull()
         ->and($rows[1]->access_token_id)->toBeNull();
 });
+
+it('writes webhook logs to the connection the api event and endpoint were recorded on', function (string $listener, string $eventClass) {
+    $capsule = webhook_logging_database();
+
+    // the dispatching listener records where the api event and endpoint live; that wins over is_sandbox
+    (new $listener())->handle(webhook_logging_event($eventClass, [
+        'meta' => [
+            'is_sandbox'    => false,
+            'db_connection' => 'sandbox',
+        ],
+    ]));
+
+    expect($capsule->getConnection('mysql')->table('webhook_request_logs')->count())->toBe(0)
+        ->and($capsule->getConnection('sandbox')->table('webhook_request_logs')->count())->toBe(1)
+        ->and(webhook_log_row($capsule, 'sandbox')->api_event_uuid)->toBe('event-1');
+})->with([
+    'successful attempt' => [LogSuccessfulWebhook::class, WebhookCallSucceededEvent::class],
+    'failed attempt'     => [LogFailedWebhook::class, WebhookCallFailedEvent::class],
+    'final attempt'      => [LogFinalWebhookAttempt::class, FinalWebhookCallFailedEvent::class],
+]);
+
+it('only attributes credentials and tokens that exist on the connection the webhook log is written to', function (string $listener, string $eventClass) {
+    $capsule = webhook_logging_database();
+
+    // the credential and token exist in the live database only, so a sandbox log must not reference them
+    $capsule->getConnection('sandbox')->table('api_credentials')->delete();
+    $capsule->getConnection('sandbox')->table('personal_access_tokens')->delete();
+
+    (new $listener())->handle(webhook_logging_event($eventClass, [
+        'meta' => [
+            'is_sandbox'          => true,
+            'db_connection'       => 'sandbox',
+            'api_credential_uuid' => '11111111-1111-4111-8111-111111111111',
+            'access_token_id'     => '44',
+        ],
+    ]));
+
+    $row = webhook_log_row($capsule, 'sandbox');
+
+    expect($capsule->getConnection('mysql')->table('webhook_request_logs')->count())->toBe(0)
+        ->and($row->api_credential_uuid)->toBeNull()
+        ->and($row->access_token_id)->toBeNull();
+})->with([
+    'successful attempt' => [LogSuccessfulWebhook::class, WebhookCallSucceededEvent::class],
+    'failed attempt'     => [LogFailedWebhook::class, WebhookCallFailedEvent::class],
+    'final attempt'      => [LogFinalWebhookAttempt::class, FinalWebhookCallFailedEvent::class],
+]);
