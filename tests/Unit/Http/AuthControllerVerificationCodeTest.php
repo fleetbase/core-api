@@ -338,7 +338,7 @@ test('create password reset is enumeration safe and dedupes email and ip attempt
         ->and($codes)->toHaveCount(1)
         ->and($codes->first()->for)->toBe('password_reset')
         ->and($codes->first()->status)->toBe('active')
-        ->and($codes->first()->meta)->toBe(['email' => 'reset@example.test'])
+        ->and($codes->first()->meta)->toBe(['email' => 'reset@example.test', 'hashed' => true, 'attempts' => 0])
         ->and($notification->sent)->toHaveCount(1)
         ->and($notification->sent[0][0]->uuid)->toBe('user-reset')
         ->and($notification->sent[0][1])->toBeInstanceOf(Fleetbase\Notifications\UserForgotPassword::class);
@@ -370,7 +370,78 @@ test('create password reset deletes stale active codes before issuing a fresh re
         ->and($oldCode->deleted_at)->not->toBeNull()
         ->and($newCode)->not->toBeNull()
         ->and($newCode->for)->toBe('password_reset')
-        ->and($newCode->meta)->toBe(['email' => 'reset@example.test']);
+        ->and($newCode->meta)->toBe(['email' => 'reset@example.test', 'hashed' => true, 'attempts' => 0]);
+});
+
+test('create password reset stores only an hmac of the code, and the emailed code resets the password', function () {
+    $capsule = auth_controller_verification_code_database();
+    auth_controller_verification_code_insert_user($capsule, [
+        'uuid'     => 'user-reset',
+        'email'    => 'reset@example.test',
+        'password' => password_hash('old-password', PASSWORD_BCRYPT),
+    ]);
+
+    (new AuthController())->createPasswordReset(auth_controller_forgot_password_request([
+        'email' => 'reset@example.test',
+    ]));
+
+    $stored       = VerificationCode::where('subject_uuid', 'user-reset')->firstOrFail();
+    $notification = app(Illuminate\Contracts\Notifications\Dispatcher::class)->sent[0][1];
+
+    expect($notification->code)->toMatch('/^\d{6}$/')
+        ->and($stored->code)->not->toBe($notification->code)
+        ->and($stored->code)->toBe(VerificationCode::hashCode($notification->code))
+        ->and($notification->toArray(null))->toBe(['code' => $notification->code]);
+
+    // The stored value itself is not accepted as a code
+    $withStoredValue = (new AuthController())->resetPassword(auth_controller_reset_password_request([
+        'link'     => $stored->uuid,
+        'code'     => $stored->code,
+        'password' => 'new-password',
+    ]));
+
+    $response = (new AuthController())->resetPassword(auth_controller_reset_password_request([
+        'link'     => $stored->uuid,
+        'code'     => $notification->code,
+        'password' => 'new-password',
+    ]));
+
+    expect($withStoredValue->getStatusCode())->toBe(400)
+        ->and($response->getStatusCode())->toBe(200)
+        ->and(password_verify('new-password', User::find('user-reset')->password))->toBeTrue();
+});
+
+test('reset password locks a code after three wrong attempts and rejects non-string input', function () {
+    $capsule = auth_controller_verification_code_database();
+    auth_controller_verification_code_insert_user($capsule, [
+        'uuid'  => 'user-reset',
+        'email' => 'reset@example.test',
+    ]);
+    $code = VerificationCode::issue(User::find('user-reset'), 'password_reset', ['meta' => ['email' => 'reset@example.test']]);
+
+    $nonString = (new AuthController())->resetPassword(auth_controller_reset_password_request([
+        'link'     => $code->uuid,
+        'code'     => (int) $code->plainCode,
+        'password' => 'new-password',
+    ]));
+
+    foreach (['000000', '000001', '000002'] as $wrong) {
+        (new AuthController())->resetPassword(auth_controller_reset_password_request([
+            'link'     => $code->uuid,
+            'code'     => $wrong,
+            'password' => 'new-password',
+        ]));
+    }
+
+    $afterLock = (new AuthController())->resetPassword(auth_controller_reset_password_request([
+        'link'     => $code->uuid,
+        'code'     => $code->plainCode,
+        'password' => 'new-password',
+    ]));
+
+    expect($nonString->getStatusCode())->toBe(400)
+        ->and($afterLock->getStatusCode())->toBe(400)
+        ->and(VerificationCode::withTrashed()->where('uuid', $code->uuid)->first()->status)->toBe(VerificationCode::STATUS_LOCKED);
 });
 
 test('reset password rejects missing or mismatched verification code records', function () {
