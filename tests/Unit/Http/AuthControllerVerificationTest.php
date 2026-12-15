@@ -386,20 +386,27 @@ test('verification sessions reject malformed redis payloads and missing user rec
         ]);
 });
 
-test('verification session creation rejects unknown email addresses without writing redis state', function () {
-    [, $redis] = auth_controller_verification_database();
+test('verification session creation answers unknown and verified addresses alike without a session or a code', function (array $user, string $email) {
+    [$capsule, $redis, $mailer] = auth_controller_verification_database();
+    auth_controller_verification_insert_user($capsule, $user);
 
     $response = (new AuthController())->createVerificationSession(auth_controller_verification_request([
-        'email' => 'missing@example.test',
+        'email' => $email,
         'send'  => true,
     ]));
+    $payload = $response->getData(true);
 
-    expect($response->getStatusCode())->toBe(400)
-        ->and($response->getData(true))->toBe([
-            'errors' => ['No user found with provided email address.'],
-        ])
-        ->and($redis->values)->toBe([]);
-});
+    expect($response->getStatusCode())->toBe(200)
+        ->and(array_keys($payload))->toBe(['token', 'session'])
+        ->and($payload['token'])->toBeString()->toHaveLength(40)
+        ->and($payload['session'])->toBe(base64_encode($payload['token']))
+        ->and($redis->values)->toBe([])
+        ->and($mailer->sent)->toHaveCount(0)
+        ->and(VerificationCode::where('subject_uuid', 'verification-user')->exists())->toBeFalse();
+})->with([
+    'unknown'  => [[], 'missing@example.test'],
+    'verified' => [['email_verified_at' => '2026-07-17 08:00:00'], 'verify@example.test'],
+]);
 
 test('verification session creation stores a redis session and optionally sends email verification', function () {
     [$capsule, $redis, $mailer] = auth_controller_verification_database();
@@ -415,7 +422,9 @@ test('verification session creation stores a redis session and optionally sends 
     $code           = VerificationCode::where('subject_uuid', 'verification-user')->where('for', 'email_verification')->first();
 
     expect($response->getStatusCode())->toBe(200)
-        ->and($payload['session'])->toBe(base64_encode('verification-user'))
+        // The session is opaque: an email address must not buy the account's uuid.
+        ->and($payload['session'])->toBe(base64_encode($payload['token']))
+        ->and(base64_decode($payload['session']))->not->toContain('verification-user')
         ->and($payload['token'])->toBeString()->toHaveLength(40)
         ->and($sessionPayload)->toBe([
             'email'     => 'verify@example.test',
@@ -511,7 +520,7 @@ test('verify email consumes the session and returns token only when authenticati
     $response = (new AuthController())->verifyEmail(auth_controller_verification_request([
         'email'        => 'verify@example.test',
         'token'        => 'session-token',
-        'code'         => $verificationCode->code,
+        'code'         => (string) $verificationCode->code,
         'authenticate' => $authenticate,
     ]));
     $payload = $response->getData(true);
@@ -533,3 +542,41 @@ test('verify email consumes the session and returns token only when authenticati
             ->and($user->last_login)->toBeNull();
     }
 })->with([false, true]);
+
+test('verify email refuses a code that is not a string and locks after the allowed wrong attempts', function () {
+    [$capsule, $redis] = auth_controller_verification_database();
+    auth_controller_verification_insert_user($capsule);
+    $redis->values['session-token'] = json_encode([
+        'email'     => 'verify@example.test',
+        'user_uuid' => 'verification-user',
+    ]);
+    $verificationCode = VerificationCode::generateEmailVerificationFor(User::find('verification-user'), 'email_verification');
+    $plainCode        = (string) $verificationCode->code;
+    $attempt          = fn (mixed $code) => (new AuthController())->verifyEmail(auth_controller_verification_request([
+        'email'        => 'verify@example.test',
+        'token'        => 'session-token',
+        'code'         => $code,
+        'authenticate' => true,
+    ]))->getData(true);
+
+    $invalid = ['errors' => ['Invalid verification code.']];
+    $locked  = ['errors' => ['Too many wrong codes. Request a new code.']];
+    $wrong   = $plainCode === '100000' ? '100001' : '100000';
+
+    // A number, boolean or array is refused before it can touch the code or count against it.
+    expect($attempt((int) $plainCode))->toBe($invalid)
+        ->and($attempt(true))->toBe($invalid)
+        ->and($attempt([$plainCode]))->toBe($invalid)
+        ->and($verificationCode->refresh()->getMeta('attempts'))->toBeNull();
+
+    foreach (range(1, VerificationCode::MAX_ATTEMPTS - 1) as $guess) {
+        expect($attempt($wrong))->toBe($invalid);
+    }
+
+    expect($attempt($wrong))->toBe($locked)
+        ->and($verificationCode->refresh()->status)->toBe(VerificationCode::STATUS_LOCKED)
+        ->and($verificationCode->getMeta('attempts'))->toBe(VerificationCode::MAX_ATTEMPTS)
+        // The right code no longer verifies, and the answer says to ask for a new one.
+        ->and($attempt($plainCode))->toBe($locked)
+        ->and(User::find('verification-user')->email_verified_at)->toBeNull();
+});

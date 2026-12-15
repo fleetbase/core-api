@@ -14,6 +14,7 @@ use Fleetbase\Support\HostedRouting;
 use Fleetbase\Support\OAuth;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Str;
 
 class OnboardController extends Controller
@@ -113,12 +114,11 @@ class OnboardController extends Controller
      */
     public function sendVerificationEmail(Request $request)
     {
-        $id           = $request->input('session');
         $email        = $request->input('email');
-        $decodedId    = base64_decode($id);
+        $session      = $this->resolveSession($request->input('session'));
 
         // Get user using id
-        $user = User::where('uuid', $decodedId)->first();
+        $user = $session ? User::where('uuid', $session)->first() : null;
         if ($user && $user->email !== $email) {
             return response()->error('Email address provided does not match for this verification session.');
         }
@@ -144,12 +144,15 @@ class OnboardController extends Controller
      */
     public function sendVerificationSms(Request $request)
     {
-        $id           = $request->input('session');
         $phone        = $request->input('phone');
-        $decodedId    = base64_decode($id);
+        $session      = $this->resolveSession($request->input('session'));
 
         // Get user using id
-        $user = User::where('uuid', $decodedId)->first();
+        $user = $session ? User::where('uuid', $session)->first() : null;
+        if (!$user) {
+            return response()->error('This verification session has expired. Sign in again to get a new one.');
+        }
+
         if ($user->phone !== $phone) {
             return response()->error('Phone number provided does not match for this verification session.');
         }
@@ -173,55 +176,45 @@ class OnboardController extends Controller
      */
     public function verifyEmail(Request $request)
     {
-        // users uuid as session
-        $session = $request->input('session');
-        $code    = $request->input('code');
+        $code = $request->input('code');
 
-        // decode session
-        if (!Str::isUuid($session)) {
-            $session = base64_decode($session);
-        }
-
-        // if still not valid check session
-        if (!Str::isUuid($session)) {
-            $session = session('user');
-        }
+        // users uuid as session, if not valid check session
+        $session = $this->resolveSession($request->input('session')) ?? session('user');
 
         // make sure session is found
-        if (!$session) {
+        if (!$session || !is_string($session)) {
             return response()->error('No session to verify email for.');
         }
 
-        // get verification code for session
-        $verifyCode = VerificationCode::where([
-            'subject_uuid' => $session,
-            'for'          => 'email_verification',
-            'code'         => $code,
-        ])->first();
-
-        // check if sms verification
-        if (!$verifyCode) {
-            $verifyCode = VerificationCode::where([
-                'subject_uuid' => $session,
-                'for'          => 'phone_verification',
-                'code'         => $code,
-            ])->first();
-        }
-
-        // no verification code found
-        if (!$verifyCode) {
-            return response()->error('Invalid verification code.');
-        }
-
-        // get user
-        $user = $request->user();
-        if (!$user) {
-            $user = User::where('uuid', $session)->first();
-        }
+        // The account the code belongs to, never the caller: a code verifies its own subject
+        $user = User::where('uuid', $session)->first();
 
         // Handle no user
         if (!$user) {
             return response()->error('No user found using this email.');
+        }
+
+        // A verified account signs in with its credentials. Issuing a token here would make
+        // a verification code a second way into an account that no longer needs one.
+        if ($user->isVerified()) {
+            return response()->error('This account is already verified. Sign in with your email and password.');
+        }
+
+        // Wrong codes count against the code under a row lock, and lock it after
+        // MAX_ATTEMPTS. An email code is tried first, then a code sent by SMS.
+        $verifyCode = null;
+        $locked     = false;
+        foreach (['email_verification', 'phone_verification'] as $for) {
+            $verifyCode = VerificationCode::attempt(VerificationCode::activeForSubjectQuery($for, $user->uuid, true), $code, VerificationCode::MAX_ATTEMPTS, $outcome);
+            if ($verifyCode) {
+                break;
+            }
+            $locked = $locked || $outcome === VerificationCode::CHECK_LOCKED;
+        }
+
+        // no verification code found
+        if (!$verifyCode) {
+            return response()->error($locked ? 'Too many wrong codes. Request a new code.' : 'Invalid verification code.');
         }
 
         // get verify time
@@ -235,8 +228,11 @@ class OnboardController extends Controller
         }
 
         $user->status = 'active';
-        $user->updateLastLogin();
-        $token = $user->createToken($user->uuid);
+        $user->save();
+        $verifyCode->consume();
+
+        // Drivers and customers verify here too, but can't hold a console session
+        $token = $user->canHoldConsoleSession() ? $user->updateLastLogin()->createToken($user->uuid)->plainTextToken : null;
 
         // Mark company onboarding as complete (email verification is final step)
         $company = $user->company;
@@ -250,7 +246,40 @@ class OnboardController extends Controller
         return response()->json([
             'status'      => 'ok',
             'verified_at' => $verifiedAt,
-            'token'       => $token->plainTextToken,
+            'token'       => $token,
         ]);
+    }
+
+    /**
+     * The user uuid behind a session param: a uuid, as is or base64 encoded (account signup),
+     * or the base64 encoded token of a verification session (AuthController).
+     */
+    private function resolveSession($session): ?string
+    {
+        if (!is_string($session) || $session === '') {
+            return null;
+        }
+
+        if (Str::isUuid($session)) {
+            return $session;
+        }
+
+        $decoded = base64_decode($session, true);
+        if (!is_string($decoded)) {
+            return null;
+        }
+
+        if (Str::isUuid($decoded)) {
+            return $decoded;
+        }
+
+        // Only the shape of a session token reaches Redis, not any key a caller names
+        if (!preg_match('/^[A-Za-z0-9]{40}$/', $decoded)) {
+            return null;
+        }
+
+        $userUuid = data_get(json_decode((string) Redis::get($decoded), true), 'user_uuid');
+
+        return is_string($userUuid) ? $userUuid : null;
     }
 }
