@@ -224,7 +224,7 @@ it('tracks login attempts while hiding sensitive identity and password fields', 
         ->and($attempt->session()->getForeignKeyName())->toBe('session_uuid')
         ->and($attempt->session()->getOwnerKeyName())->toBe('uuid')
         ->and($attempt->toArray())->not->toHaveKeys(['identity', 'password', 'session_uuid'])
-        ->and((fn () => $this->hidden)->call($attempt))->toBe(['password', 'identity', 'session_uuid'])
+        ->and((fn () => $this->hidden)->call($attempt))->toBe(['password', 'identity', 'session_uuid', '_key'])
         ->and($attempt->getSearchableColumns())->toBe([])
         ->and((fn () => $this->searchColumns)->call($attempt))->toBe(['identity']);
 });

@@ -4,6 +4,7 @@ namespace Fleetbase\Jobs;
 
 use Fleetbase\Models\ApiCredential;
 use Fleetbase\Models\ApiRequestLog;
+use Fleetbase\Support\CredentialRedactor;
 use Fleetbase\Support\Utils;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -130,13 +131,13 @@ class LogApiRequest implements ShouldQueue
             'source'              => $request->header('User-Agent'),
             'content_type'        => $request->header('Content-Type'),
             'related'             => $related,
-            'query_params'        => $request->query(),
-            'request_headers'     => getallheaders(),
-            'request_body'        => $request->all() ?? [],
-            'request_raw_body'    => $request->getContent(),
-            'response_headers'    => static::getResponseHeaders($response),
-            'response_body'       => $content,
-            'response_raw_body'   => $response->content(),
+            'query_params'        => CredentialRedactor::fields($request->query()),
+            'request_headers'     => CredentialRedactor::headers(getallheaders()),
+            'request_body'        => CredentialRedactor::fields($request->all() ?? []),
+            'request_raw_body'    => CredentialRedactor::rawJson($request->getContent()),
+            'response_headers'    => CredentialRedactor::headers(static::getResponseHeaders($response)),
+            'response_body'       => CredentialRedactor::fields($content),
+            'response_raw_body'   => CredentialRedactor::rawJson($response->content()),
         ]);
 
         return $payload;

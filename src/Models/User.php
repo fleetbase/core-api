@@ -21,6 +21,7 @@ use Fleetbase\Traits\HasPresence;
 use Fleetbase\Traits\HasPublicId;
 use Fleetbase\Traits\HasSessionAttributes;
 use Fleetbase\Traits\HasUuid;
+use Fleetbase\Traits\HidesApiKey;
 use Fleetbase\Traits\ProxiesAuthorizationMethods;
 use Fleetbase\Traits\Searchable;
 use Illuminate\Database\Eloquent\Builder;
@@ -47,6 +48,7 @@ use Spatie\Sluggable\SlugOptions;
 class User extends Authenticatable
 {
     use HasUuid;
+    use HidesApiKey;
     use HasPublicId;
     use HasPresence;
     use Searchable;

@@ -3,6 +3,7 @@
 namespace Fleetbase\Models;
 
 use Fleetbase\Casts\Json;
+use Fleetbase\Support\CredentialRedactor;
 use Fleetbase\Traits\Filterable;
 use Fleetbase\Traits\HasApiModelBehavior;
 use Fleetbase\Traits\HasApiModelCache;
@@ -133,7 +134,7 @@ class ApiRequestLog extends Model
             return $this->fromCache(
                 'apiCredential.name',
                 function () {
-                    return $this->apiCredential->name . ' (' . $this->apiCredential->key . ')';
+                    return $this->apiCredential->name . ' (…' . substr((string) $this->apiCredential->key, -4) . ')';
                 }
             );
         }
@@ -147,5 +148,32 @@ class ApiRequestLog extends Model
     public function getRelatedResourcesAttribute()
     {
         // return Utils::mapResourceRelations($this->related ?? []);
+    }
+
+    /**
+     * The log as the console shows it: credentials in the request's headers and in the
+     * request and response bodies are replaced, also for rows stored before they were
+     * redacted on write.
+     */
+    public function toArray()
+    {
+        $array = parent::toArray();
+        foreach (['request_headers', 'response_headers'] as $headers) {
+            if (array_key_exists($headers, $array)) {
+                $array[$headers] = CredentialRedactor::headers($array[$headers]);
+            }
+        }
+        foreach (['request_body', 'response_body', 'query_params'] as $body) {
+            if (array_key_exists($body, $array)) {
+                $array[$body] = CredentialRedactor::fields($array[$body]);
+            }
+        }
+        foreach (['request_raw_body', 'response_raw_body'] as $raw) {
+            if (array_key_exists($raw, $array)) {
+                $array[$raw] = CredentialRedactor::rawJson($array[$raw]);
+            }
+        }
+
+        return $array;
     }
 }
