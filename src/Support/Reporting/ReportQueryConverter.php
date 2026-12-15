@@ -1393,7 +1393,8 @@ class ReportQueryConverter
         };
 
         // String literals first, so nothing inside them is mistaken for a column or function
-        $protected = (string) preg_replace_callback('/\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*"/s', fn ($m) => $protect($m[0]), $expression);
+        // (the same pattern the validator reads them with, so both agree on what is SQL).
+        $protected = (string) preg_replace_callback(ComputedColumnValidator::STRING_LITERAL_PATTERN, fn ($m) => $protect($m[0]), $expression);
 
         // Then function names (an identifier followed by an opening parenthesis)
         $protected = (string) preg_replace_callback('/\b([A-Z_][A-Z0-9_]*)(\s*\()/i', fn ($m) => $protect($m[1]) . $m[2], $protected);
