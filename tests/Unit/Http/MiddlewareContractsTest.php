@@ -1101,7 +1101,7 @@ namespace {
                 $server['HTTP_AUTHORIZATION'] = 'Bearer ' . $credential;
             }
             $request = Request::create($uri, 'GET', [], [], [], $server);
-            $request->setRouteResolver(fn () => new Illuminate\Routing\Route(['GET'], ltrim($uri, '/'), fn () => null));
+            $request->setRouteResolver(fn () => (new Illuminate\Routing\Route(['GET'], ltrim($uri, '/'), fn () => null))->middleware('fleetbase.api'));
 
             try {
                 return $middleware->handle($request, fn () => new JsonResponse(['ok' => true]))->getStatusCode();
@@ -1109,6 +1109,13 @@ namespace {
                 return $exception->getStatusCode();
             }
         };
+
+        // The consumer lookup finds these two, so each keeps a bucket of its own.
+        app()->instance('cache', new Repository(new ArrayStore()));
+        Illuminate\Support\Facades\Cache::clearResolvedInstance('cache');
+        foreach (['flb_live_noisy', 'flb_live_quiet'] as $key) {
+            cache()->put(Fleetbase\Support\ApiRateLimits::CONSUMER_CACHE_PREFIX . sha1('Bearer ' . $key), ['type' => 'api_key'], 600);
+        }
 
         $noisy = [$send('/v1/orders', 'flb_live_noisy'), $send('/v1/orders', 'flb_live_noisy'), $send('/v1/orders', 'flb_live_noisy')];
 
@@ -1159,9 +1166,15 @@ namespace {
         $request = function (string $bearer, string $ip) {
             $request = Request::create('/v1/drivers/login', 'POST', [], [], [], ['REMOTE_ADDR' => $ip]);
             $request->headers->set('Authorization', 'Bearer ' . $bearer);
+            $request->setRouteResolver(fn () => (new Illuminate\Routing\Route(['POST'], 'v1/drivers/login', fn () => null))->middleware('fleetbase.api-or-platform'));
 
             return $request;
         };
+
+        // The consumer lookup finds the API key, so it keeps a bucket of its own.
+        app()->instance('cache', new Repository(new ArrayStore()));
+        Illuminate\Support\Facades\Cache::clearResolvedInstance('cache');
+        cache()->put(Fleetbase\Support\ApiRateLimits::CONSUMER_CACHE_PREFIX . sha1('Bearer flb_live_key'), ['type' => 'api_key'], 600);
 
         // Every installed app sends the same token: the address tells them apart.
         expect($signature->invoke($middleware, $request('flb_platform_shared', '10.0.0.5')))
