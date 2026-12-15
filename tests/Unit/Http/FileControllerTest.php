@@ -1280,3 +1280,193 @@ test('public file controller returns stable missing resource responses for downl
         ->and($delete->getStatusCode())->toBe(404)
         ->and($delete->getData(true))->toBe(['error' => 'File resource not found.']);
 });
+
+/*
+ * GHSA-h773-vhxh-5hhr: a file record's storage location is set by the server only, uploads
+ * stay inside the upload area, and purge backups are never served.
+ */
+function file_storage_fixture_record(Capsule $capsule, array $overrides = []): void
+{
+    $capsule->getConnection('mysql')->table('files')->insert(array_merge([
+        'uuid'              => '33333333-3333-4333-8333-333333333333',
+        'public_id'         => 'file_own',
+        'company_uuid'      => 'company-1',
+        'uploader_uuid'     => 'user-1',
+        'disk'              => 'testing',
+        'path'              => 'uploads/own.txt',
+        'bucket'            => 'fallback-bucket',
+        'etag'              => 'etag-own',
+        'original_filename' => 'own.txt',
+        'content_type'      => 'text/plain',
+        'file_size'         => 8,
+        'created_at'        => '2026-07-18 00:00:00',
+        'updated_at'        => '2026-07-18 00:00:00',
+    ], $overrides));
+}
+
+test('generic file update cannot change the stored object location', function () {
+    $capsule = file_controller_fixtures();
+    file_storage_fixture_record($capsule);
+
+    $request = Request::create('/int/v1/files/33333333-3333-4333-8333-333333333333', 'PUT', [
+        'file' => [
+            'caption'   => 'Renamed caption',
+            'disk'      => 'archive',
+            'path'      => 'backups/api-logs/requests/api_request_logs_2026-10-21_07-12-35.sql',
+            'bucket'    => 'other-bucket',
+            'etag'      => 'forged',
+            'file_size' => 999,
+        ],
+    ]);
+    $request->setRouteResolver(fn () => new PublicFileControllerRoute('update'));
+
+    (new Fleetbase\Models\File())->updateRecordFromRequest($request, '33333333-3333-4333-8333-333333333333');
+    $record = $capsule->getConnection('mysql')->table('files')->where('public_id', 'file_own')->first();
+
+    expect($record->caption)->toBe('Renamed caption')
+        ->and($record->disk)->toBe('testing')
+        ->and($record->path)->toBe('uploads/own.txt')
+        ->and($record->bucket)->toBe('fallback-bucket')
+        ->and($record->etag)->toBe('etag-own')
+        ->and((int) $record->file_size)->toBe(8);
+});
+
+test('file api payload drops storage location keys from body and query string', function () {
+    file_controller_fixtures();
+
+    $wrapped = (new Fleetbase\Models\File())->getApiPayloadFromRequest(Request::create('/int/v1/files', 'POST', [
+        'file' => ['caption' => 'x', 'disk' => 'archive', 'path' => 'backups/x.sql', 'bucket' => 'b', 'etag' => 'e', 'file_size' => 1],
+    ]));
+    $flat = (new Fleetbase\Models\File())->getApiPayloadFromRequest(Request::create('/int/v1/files?path=backups/x.sql&disk=archive&caption=y', 'POST'));
+
+    expect($wrapped)->toBe(['caption' => 'x'])
+        ->and($flat)->toBe(['caption' => 'y']);
+});
+
+test('public file download reads the disk stored on the record, not the request', function () {
+    $capsule = file_controller_fixtures();
+
+    Storage::disk('testing')->put('exports/report.csv', 'on the testing disk');
+    Storage::disk('archive')->put('exports/report.csv', 'on the archive disk');
+    file_storage_fixture_record($capsule, ['public_id' => 'file_public_disk', 'path' => 'exports/report.csv', 'original_filename' => 'report.csv']);
+
+    $download = public_file_controller()->download('file_public_disk', public_file_controller_download_request(['disk' => 'archive']));
+
+    ob_start();
+    $download->sendContent();
+    $body = ob_get_clean();
+
+    expect($download->getStatusCode())->toBe(200)
+        ->and($body)->toBe('on the testing disk');
+});
+
+test('downloads and urls refuse files stored under the purge backups folder', function () {
+    $capsule = file_controller_fixtures();
+
+    Storage::disk('testing')->put('backups/api-logs/requests/dump.sql', 'secret dump');
+    file_storage_fixture_record($capsule, ['path' => 'backups/api-logs/requests/dump.sql', 'original_filename' => 'dump.sql']);
+
+    $public = public_file_controller()->download('file_own', public_file_controller_download_request());
+    $file   = Fleetbase\Models\File::where('public_id', 'file_own')->first();
+
+    expect($public->getStatusCode())->toBe(403)
+        ->and(json_encode($public->getData(true)))->toContain('reserved for server data')
+        ->and($file->url)->toBeNull()
+        ->and(Fleetbase\Models\File::isReservedStoragePath('/Backups/x.sql'))->toBeTrue()
+        ->and(Fleetbase\Models\File::isReservedStoragePath('./backups/x.sql'))->toBeTrue()
+        ->and(Fleetbase\Models\File::isReservedStoragePath('uploads/backups/x.sql'))->toBeFalse();
+
+    file_controller()->download(file_controller_download_request(), '33333333-3333-4333-8333-333333333333');
+})->throws(HttpException::class, 'reserved for server data');
+
+test('uploads refuse folders outside the upload area with an explicit error', function (string $path, string $message) {
+    file_controller_fixtures();
+
+    $internalBase64 = file_controller()->uploadBase64(file_controller_upload_base64_request([
+        'data' => base64_encode('body'), 'path' => $path, 'file_name' => 'note.txt', 'content_type' => 'text/plain',
+    ]));
+    $publicBase64 = public_file_controller()->createFromBase64(public_file_controller_upload_base64_request([
+        'data' => base64_encode('body'), 'path' => $path, 'file_name' => 'note.txt', 'content_type' => 'text/plain',
+    ]));
+    $internalUpload = file_controller()->upload(file_controller_upload_request(['path' => $path]));
+    $publicUpload   = public_file_controller()->create(public_file_controller_upload_request(['path' => $path]));
+
+    foreach ([$internalBase64, $publicBase64, $internalUpload, $publicUpload] as $response) {
+        expect($response->getStatusCode())->toBe(422)
+            ->and(json_encode($response->getData(true)))->toContain($message);
+    }
+
+    expect(Storage::disk('testing')->allFiles())->toBe([])
+        ->and(Fleetbase\Models\File::query()->count())->toBe(0);
+})->with([
+    'parent traversal' => ['uploads/../backups/api-logs', 'must not contain empty, \".\" or \"..\" folders'],
+    'absolute path'    => ['/backups/api-logs', 'must be relative'],
+    'backups folder'   => ['backups/api-logs/requests', 'holds server data'],
+    'backslashes'      => ['uploads\\..\\backups', 'forward slashes'],
+]);
+
+test('base64 uploads refuse file names that are not a plain file name', function (string $fileName, string $message) {
+    file_controller_fixtures();
+
+    $internal = file_controller()->uploadBase64(file_controller_upload_base64_request([
+        'data' => base64_encode('body'), 'path' => 'uploads', 'file_name' => $fileName, 'content_type' => 'text/plain',
+    ]));
+    $public = public_file_controller()->createFromBase64(public_file_controller_upload_base64_request([
+        'data' => base64_encode('body'), 'path' => 'uploads', 'file_name' => $fileName, 'content_type' => 'text/plain',
+    ]));
+
+    foreach ([$internal, $public] as $response) {
+        expect($response->getStatusCode())->toBe(422)
+            ->and(json_encode($response->getData(true)))->toContain($message);
+    }
+
+    expect(Storage::disk('testing')->allFiles())->toBe([]);
+})->with([
+    'traversal'  => ['../backups/x.sql', 'without folders or slashes'],
+    'subfolder'  => ['a/b.txt', 'without folders or slashes'],
+    'dotfile'    => ['.htaccess', 'must not start with a dot'],
+    'executable' => ['shell.php', 'must not end in \".php\"'],
+]);
+
+test('base64 uploads never replace an existing object at the same key', function () {
+    $capsule = file_controller_fixtures();
+
+    Storage::disk('testing')->put('uploads/photo.jpg', 'someone else');
+
+    $internal = file_controller()->uploadBase64(file_controller_upload_base64_request([
+        'data' => base64_encode('internal'), 'path' => 'uploads', 'file_name' => 'photo.jpg', 'content_type' => 'image/jpeg',
+    ]));
+    $public = public_file_controller()->createFromBase64(public_file_controller_upload_base64_request([
+        'data' => base64_encode('public'), 'path' => 'uploads', 'file_name' => 'photo.jpg', 'content_type' => 'image/jpeg',
+    ]));
+
+    $internalPath = $internal->getData(true)['file']['path'];
+    $publicPath   = $public->resource->path;
+
+    expect(Storage::disk('testing')->get('uploads/photo.jpg'))->toBe('someone else')
+        ->and($internalPath)->toStartWith('uploads/')->toEndWith('-photo.jpg')
+        ->and($publicPath)->toStartWith('uploads/')->toEndWith('-photo.jpg')
+        ->and($internalPath)->not->toBe($publicPath)
+        ->and(Storage::disk('testing')->get($internalPath))->toBe('internal')
+        ->and(Storage::disk('testing')->get($publicPath))->toBe('public')
+        ->and($internal->getData(true)['file']['original_filename'])->toBe('photo.jpg')
+        ->and($public->resource->original_filename)->toBe('photo.jpg');
+});
+
+test('uploads keep accepting the folders the console and apps send', function (?string $path, string $expectedFolder) {
+    file_controller_fixtures();
+
+    $response = file_controller()->uploadBase64(file_controller_upload_base64_request(array_filter([
+        'data' => base64_encode('body'), 'path' => $path, 'file_name' => 'issue-1-1.jpg', 'content_type' => 'image/jpeg',
+    ], fn ($value) => $value !== null)));
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and($response->getData(true)['file']['path'])->toBe($expectedFolder . '/issue-1-1.jpg');
+})->with([
+    'default'           => [null, 'uploads'],
+    'company folder'    => ['uploads/company-1/avatars', 'uploads/company-1/avatars'],
+    'trailing slash'    => ['uploads/fleet-ops/order-files/', 'uploads/fleet-ops/order-files'],
+    'custom avatars'    => ['custom-avatars/vehicles', 'custom-avatars/vehicles'],
+    'extension configs' => ['firebase', 'firebase'],
+    'backups subfolder' => ['uploads/backups', 'uploads/backups'],
+]);
