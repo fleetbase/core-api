@@ -176,6 +176,12 @@ class UserController extends FleetbaseController
         // A driver/customer/contact account in this organisation with the same
         // email or phone is promoted to a team member instead of duplicated.
         $managedUser = $this->findPromotableAccount($request->input('user.email'), $request->input('user.phone'));
+
+        // The caller may only give the permissions and policies they hold themselves
+        if ($denied = $this->denyGrantEscalation($request, $managedUser)) {
+            return $denied;
+        }
+
         if ($managedUser) {
             return $this->promoteManagedAccount($managedUser, $request, $role);
         }
@@ -295,6 +301,12 @@ class UserController extends FleetbaseController
                 if ($denied = $this->denyRoleGrant($roleToAssign, $request)) {
                     return $denied;
                 }
+            }
+
+            // The role guard above covers `user.role`; permissions and policies reach the same
+            // access, so they need the same authority
+            if ($denied = $this->denyGrantEscalation($request, $record)) {
+                return $denied;
             }
 
             $record->update(Arr::except($input, ['uuid', 'public_id', 'deleted_at', 'updated_at', 'created_at']));
@@ -503,6 +515,30 @@ class UserController extends FleetbaseController
         });
 
         return $query->first();
+    }
+
+    /**
+     * Refuse a request that gives permissions or policies the caller does not hold
+     * ({@see Auth::grantRefusal()}). Only what is being added counts: what the user already
+     * has in this organization stays, so editing someone an administrator set up still works.
+     */
+    private function denyGrantEscalation(Request $request, ?User $subject = null): ?\Illuminate\Http\JsonResponse
+    {
+        $permissions = $request->isArray('user.permissions') ? Permission::whereIn('id', $request->inputArray('user.permissions'))->get() : collect();
+        $policies    = $request->isArray('user.policies') ? $this->getAssignablePolicies($request->inputArray('user.policies')) : collect();
+
+        if ($subject && ($permissions->isNotEmpty() || $policies->isNotEmpty())) {
+            $subject->loadAuthorizationRelationship();
+            $companyUser = $subject->companyUser;
+            if ($companyUser) {
+                $permissions = $permissions->whereNotIn('id', $companyUser->permissions->pluck('id'));
+                $policies    = $policies->whereNotIn('id', $companyUser->policies->pluck('id'));
+            }
+        }
+
+        $refusal = Auth::grantRefusal(Auth::getUserFromSession($request), $permissions, $policies);
+
+        return $refusal ? response()->error($refusal, 403) : null;
     }
 
     /**

@@ -77,7 +77,7 @@ class RoleControllerRoleFake extends EloquentModel
     public ?Throwable $createThrowable = null;
     public ?Throwable $updateThrowable = null;
 
-    public function createRecordFromRequest(Request $request, ?callable $onBefore = null, ?callable $onAfter = null): self
+    public function createRecordFromRequest(Request $request, ?callable $onBefore = null, ?callable $onAfter = null): mixed
     {
         $this->calls[] = ['createRecordFromRequest', $request->input('role.name')];
 
@@ -96,7 +96,10 @@ class RoleControllerRoleFake extends EloquentModel
         ]);
 
         if ($onBefore) {
-            $onBefore($request, $record);
+            $before = $onBefore($request, $record);
+            if ($before instanceof Illuminate\Http\JsonResponse) {
+                return $before;
+            }
         }
 
         if ($onAfter) {
@@ -106,7 +109,7 @@ class RoleControllerRoleFake extends EloquentModel
         return $record;
     }
 
-    public function updateRecordFromRequest(Request $request, $id, ?callable $onBefore = null, ?callable $onAfter = null): self
+    public function updateRecordFromRequest(Request $request, $id, ?callable $onBefore = null, ?callable $onAfter = null): mixed
     {
         $this->calls[] = ['updateRecordFromRequest', $id, $request->input('role.name')];
 
@@ -125,7 +128,10 @@ class RoleControllerRoleFake extends EloquentModel
         ]);
 
         if ($onBefore) {
-            $onBefore($request, $record);
+            $before = $onBefore($request, $record);
+            if ($before instanceof Illuminate\Http\JsonResponse) {
+                return $before;
+            }
         }
 
         if ($onAfter) {
@@ -273,6 +279,24 @@ function role_controller(): RoleController
     return (new ReflectionClass(RoleController::class))->newInstanceWithoutConstructor();
 }
 
+/**
+ * A system administrator, who may grant any permission or policy.
+ */
+function role_controller_admin(): Fleetbase\Models\User
+{
+    $user = new Fleetbase\Models\User();
+    $user->setRawAttributes(['uuid' => 'admin-1', 'type' => 'admin']);
+
+    return $user;
+}
+
+function role_controller_as(?Fleetbase\Models\User $user, Request $request): Request
+{
+    $request->setUserResolver(fn () => $user);
+
+    return $request;
+}
+
 function role_controller_with_model(RoleControllerRoleFake $model): RoleController
 {
     role_controller_container();
@@ -345,13 +369,13 @@ test('role controller create syncs requested permissions and assignable policies
 
     $model      = new RoleControllerRoleFake();
     $controller = role_controller_with_model($model);
-    $response   = $controller->createRecord(Request::create('/int/v1/roles', 'POST', [
+    $response   = $controller->createRecord(role_controller_as(role_controller_admin(), Request::create('/int/v1/roles', 'POST', [
         'role' => [
             'name'        => 'Dispatcher',
             'permissions' => ['permission-view', 'permission-list', 'missing-permission'],
             'policies'    => ['policy-global', 'policy-company', 'policy-other-company'],
         ],
-    ]));
+    ])));
 
     $role = $response['role']->resource;
 
@@ -370,13 +394,13 @@ test('role controller update syncs relation arrays and preserves scoped policy b
 
     $model      = new RoleControllerRoleFake();
     $controller = role_controller_with_model($model);
-    $response   = $controller->updateRecord(Request::create('/int/v1/roles/role-1', 'PATCH', [
+    $response   = $controller->updateRecord(role_controller_as(role_controller_admin(), Request::create('/int/v1/roles/role-1', 'PATCH', [
         'role' => [
             'name'        => 'Warehouse Manager',
             'permissions' => ['permission-update'],
             'policies'    => ['policy-company', 'policy-other-company'],
         ],
-    ]), 'role-1');
+    ])), 'role-1');
 
     $role = $response['role']->resource;
 
@@ -443,4 +467,27 @@ test('role controller returns validation and query errors from create and update
         ->and($createQuery->getData(true)['errors'][0])->toContain('database unavailable')
         ->and($updateQuery->getStatusCode())->toBe(400)
         ->and($updateQuery->getData(true)['errors'][0])->toContain('database unavailable');
+});
+
+test('role controller refuses permissions and policies the caller does not hold, before changing the role', function () {
+    $capsule = role_controller_database();
+    $capsule->getConnection('mysql')->table('permissions')->insert([
+        ['id' => 'permission-all', 'name' => 'iam *', 'guard_name' => 'sanctum', 'created_at' => '2026-07-18 00:00:00', 'updated_at' => '2026-07-18 00:00:00'],
+    ]);
+
+    $createModel = new RoleControllerRoleFake();
+    $created     = role_controller_with_model($createModel)->createRecord(role_controller_as(null, Request::create('/int/v1/roles', 'POST', [
+        'role' => ['name' => 'Dispatcher', 'permissions' => ['permission-all']],
+    ])));
+
+    $updateModel = new RoleControllerRoleFake();
+    $updated     = role_controller_with_model($updateModel)->updateRecord(role_controller_as(null, Request::create('/int/v1/roles/role-1', 'PATCH', [
+        'role' => ['name' => 'Dispatcher', 'permissions' => ['permission-all']],
+    ])), 'role-1');
+
+    expect($created->getStatusCode())->toBe(403)
+        ->and($created->getData(true)['errors'][0])->toContain('"iam *"')
+        ->and($createModel->calls)->toBe([])
+        ->and($updated->getStatusCode())->toBe(403)
+        ->and($updateModel->syncedPermissions)->toBe([]);
 });
