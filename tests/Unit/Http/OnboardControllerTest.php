@@ -1073,12 +1073,13 @@ test('first account service emails a link to set a password when none was given'
     $text         = first_account_mail_text($notification->toMail($user));
 
     expect($notification->via($user))->toBe(['mail'])
-        ->and($notification->toArray($user))->toBe(['code' => $notification->verificationCode->code])
+        ->and($notification->toArray($user))->toBe(['code' => $notification->code])
+        ->and($notification->verificationCode->code)->toBe(Fleetbase\Models\VerificationCode::hashCode($notification->code))
         ->and($notification->url)->toContain('https://console.fleetbase.test/auth/reset-password/' . $code->uuid)
         ->and($text)->toContain('Set your password for Fleetbase')
         ->and($text)->toContain('administrator of Parcel Co')
         ->and($text)->toContain('works for 24 hours')
-        ->and($text)->toContain('Your code: ' . $notification->verificationCode->code);
+        ->and($text)->toContain('Your code: ' . $notification->code);
 });
 
 test('first account service sends nothing without notify', function () {

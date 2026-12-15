@@ -25,8 +25,10 @@ class ResetPasswordRequest extends FleetbaseRequest
     public function rules()
     {
         return [
-            'code'                  => ['required', 'exists:verification_codes,code'],
-            'link'                  => ['required', 'exists:verification_codes,uuid'],
+            // Checked by the controller: codes are stored hashed, and a lookup here would tell
+            // callers which codes exist.
+            'code'                  => ['required', 'string'],
+            'link'                  => ['required', 'string'],
             'password'              => [
                 'required',
                 'confirmed',

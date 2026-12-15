@@ -434,14 +434,10 @@ class AuthController extends Controller
             ->where('status', 'active')
             ->delete();
 
-        // create verification code
-        $verificationCode = VerificationCode::create([
-            'subject_uuid' => $user->uuid,
-            'subject_type' => Utils::getModelClassName($user),
-            'for'          => 'password_reset',
-            'expires_at'   => Carbon::now()->addMinutes(15),
-            'meta'         => ['email' => $email],
-            'status'       => 'active',
+        // The code is stored as an HMAC: the table never holds a code that would reset a password
+        $verificationCode = VerificationCode::issue($user, 'password_reset', [
+            'expireAfter' => Carbon::now()->addMinutes(15),
+            'meta'        => ['email' => $email],
         ]);
 
         // notify user of password reset
@@ -457,16 +453,23 @@ class AuthController extends Controller
      */
     public function resetPassword(ResetPasswordRequest $request)
     {
-        $verificationCode = VerificationCode::where('uuid', $request->input('link'))
-            ->where('code', $request->input('code'))
+        $link     = $request->input('link');
+        $code     = $request->input('code');
+        $password = $request->input('password');
+
+        // A link or code that isn't a string finds nothing: on MySQL a number would match by cast
+        if (!is_string($link) || !is_string($code)) {
+            return response()->error('Invalid password reset request!');
+        }
+
+        $verificationCode = VerificationCode::where('uuid', $link)
             ->where('for', 'password_reset')
             ->where('status', 'active')
             ->with(['subject'])
             ->first();
-        $password = $request->input('password');
 
-        // if no subject error
-        if (!$verificationCode || !($verificationCode->subject instanceof User)) {
+        // The code is compared in constant time against its HMAC; wrong codes count towards a lock
+        if (!$verificationCode || $verificationCode->check($code) !== VerificationCode::CHECK_VALID || !($verificationCode->subject instanceof User)) {
             return response()->error('Invalid password reset request!');
         }
 
