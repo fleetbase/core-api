@@ -953,6 +953,8 @@ test('user controller visible user resolution requires company session for organ
 
 test('user controller creates users through the generic record endpoint with scoped assignments', function () {
     $capsule = user_controller_database();
+    // Granting permissions and policies takes holding them, or being an administrator
+    user_controller_owner_is_administrator($capsule);
     EloquentModel::setEventDispatcher(new Dispatcher(app()));
 
     $db = $capsule->getConnection('mysql');
@@ -1137,6 +1139,8 @@ test('user controller strips unchanged identity fields from flat update payloads
 
 test('user controller updates mutable user fields while preserving unchanged identity fields', function () {
     $capsule = user_controller_database();
+    // Granting permissions and policies takes holding them, or being an administrator
+    user_controller_owner_is_administrator($capsule);
     $db      = $capsule->getConnection('mysql');
     $db->table('users')->where('uuid', 'member-1')->update([
         'email_verified_at' => '2026-07-18 10:00:00',
@@ -2128,6 +2132,8 @@ function user_controller_managed_account(Capsule $capsule, array $attributes = [
 
 test('user controller promotes a managed account to a team member instead of creating a duplicate', function () {
     $capsule = user_controller_database();
+    // Granting permissions and policies takes holding them, or being an administrator
+    user_controller_owner_is_administrator($capsule);
     EloquentModel::setEventDispatcher(new Dispatcher(app()));
     user_controller_managed_account($capsule);
     $db = $capsule->getConnection('mysql');
@@ -2574,4 +2580,71 @@ it('allows report execution and export only after the matching permission check'
 it('uses the API key schema name when authorizing credential operations', function () {
     user_controller_database();
     expect((new Fleetbase\Http\Controllers\Internal\v1\ApiCredentialController())->getPermissionResourceName())->toBe('api-key');
+});
+
+test('user controller only lets a non-administrator give the permissions and policies they hold themselves', function () {
+    $capsule = user_controller_database();
+    EloquentModel::setEventDispatcher(new Dispatcher(app()));
+    user_controller_managed_account($capsule);
+    $db  = $capsule->getConnection('mysql');
+    $now = '2026-07-18 10:00:00';
+
+    // What CreatePermissions seeds (the "iam *" wildcard in the global AdministratorAccess
+    // policy), and an owner who may edit users but is not an administrator.
+    $db->table('permissions')->insert([
+        ['id' => 'perm-iam-all', 'name' => 'iam *', 'guard_name' => 'sanctum', 'created_at' => $now, 'updated_at' => $now],
+        ['id' => 'perm-update-user', 'name' => 'iam update user', 'guard_name' => 'sanctum', 'created_at' => $now, 'updated_at' => $now],
+        ['id' => 'perm-delete-user', 'name' => 'iam delete user', 'guard_name' => 'sanctum', 'created_at' => $now, 'updated_at' => $now],
+    ]);
+    $db->table('policies')->insert([
+        'id' => 'policy-admin-access', 'company_uuid' => null, 'name' => 'AdministratorAccess', 'guard_name' => 'sanctum', 'service' => 'iam', 'created_at' => $now, 'updated_at' => $now,
+    ]);
+    $db->table('model_has_permissions')->insert([
+        ['permission_id' => 'perm-iam-all', 'model_type' => Fleetbase\Models\Policy::class, 'model_uuid' => 'policy-admin-access'],
+        ['permission_id' => 'perm-update-user', 'model_type' => Fleetbase\Models\CompanyUser::class, 'model_uuid' => 'pivot-owner-1'],
+        // Given to the member earlier by an administrator
+        ['permission_id' => 'perm-delete-user', 'model_type' => Fleetbase\Models\CompanyUser::class, 'model_uuid' => 'pivot-member-1'],
+    ]);
+
+    $asOwner = fn (string $method, array $user, string $action) => user_controller_request($method, ['user' => $user], user_controller_user('owner-1'), $action);
+
+    // The report's self-grant: the global AdministratorAccess policy, a wildcard, or a
+    // specific permission the owner does not hold
+    $selfPolicy     = user_controller_without_request_validation()->updateRecord($asOwner('PATCH', ['policies' => ['policy-admin-access']], 'updateRecord'), 'owner-1');
+    $selfWildcard   = user_controller_without_request_validation()->updateRecord($asOwner('PATCH', ['permissions' => ['perm-iam-all']], 'updateRecord'), 'owner-1');
+    $selfPermission = user_controller_without_request_validation()->updateRecord($asOwner('PATCH', ['permissions' => ['perm-update-user', 'perm-delete-user']], 'updateRecord'), 'owner-1');
+
+    // The same through a new user, and through promoting a managed account
+    $onCreate = user_controller_without_request_validation()->createRecord($asOwner('POST', [
+        'email' => 'new@example.test', 'name' => 'New Person', 'role_uuid' => 'Dispatcher', 'policies' => ['policy-admin-access'],
+    ], 'createRecord'));
+    $onPromotion = user_controller_without_request_validation()->createRecord($asOwner('POST', [
+        'email' => 'driver@example.test', 'name' => 'Driver One', 'role_uuid' => 'Dispatcher', 'permissions' => ['perm-iam-all'],
+    ], 'createRecord'));
+
+    expect($selfPolicy->getStatusCode())->toBe(403)
+        ->and($selfPolicy->getData(true)['errors'][0])->toContain('"AdministratorAccess"')
+        ->and($selfWildcard->getStatusCode())->toBe(403)
+        ->and($selfWildcard->getData(true)['errors'][0])->toContain('"iam *"')
+        ->and($selfPermission->getStatusCode())->toBe(403)
+        ->and($selfPermission->getData(true)['errors'][0])->toContain('"iam delete user"')
+        ->and($onCreate->getStatusCode())->toBe(403)
+        ->and($onPromotion->getStatusCode())->toBe(403)
+        ->and(User::where('email', 'new@example.test')->exists())->toBeFalse()
+        ->and(user_controller_user('driver-1')->type)->toBe('driver')
+        ->and($db->table('model_has_policies')->exists())->toBeFalse()
+        ->and($db->table('model_has_permissions')->where('model_uuid', 'pivot-owner-1')->pluck('permission_id')->all())->toBe(['perm-update-user']);
+
+    // What the owner holds they may give, and what the member already has stays
+    $delegated = user_controller_without_request_validation()->updateRecord($asOwner('PATCH', ['permissions' => ['perm-delete-user', 'perm-update-user']], 'updateRecord'), 'member-1');
+
+    expect($delegated)->toBeArray()
+        ->and($db->table('model_has_permissions')->where('model_uuid', 'pivot-member-1')->pluck('permission_id')->sort()->values()->all())->toBe(['perm-delete-user', 'perm-update-user']);
+
+    // An administrator may give anything
+    user_controller_owner_is_administrator($capsule);
+    $byAdministrator = user_controller_without_request_validation()->updateRecord($asOwner('PATCH', ['policies' => ['policy-admin-access']], 'updateRecord'), 'member-1');
+
+    expect($byAdministrator)->toBeArray()
+        ->and($db->table('model_has_policies')->where('model_uuid', 'pivot-member-1')->where('policy_id', 'policy-admin-access')->exists())->toBeTrue();
 });
