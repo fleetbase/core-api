@@ -2648,3 +2648,56 @@ test('user controller only lets a non-administrator give the permissions and pol
     expect($byAdministrator)->toBeArray()
         ->and($db->table('model_has_policies')->where('model_uuid', 'pivot-member-1')->where('policy_id', 'policy-admin-access')->exists())->toBeTrue();
 });
+
+test('user controller invites need the user-creation permission and give only roles and grants the inviter holds', function () {
+    $capsule = user_controller_database();
+    EloquentModel::setEventDispatcher(new Dispatcher(app()));
+    user_controller_managed_account($capsule);
+    $db  = $capsule->getConnection('mysql');
+    $now = '2026-07-18 10:00:00';
+
+    // Inviting and re-sending an invite are guarded like creating a user, not skipped
+    foreach (['inviteUser', 'resendInvitation'] as $method) {
+        expect((new ReflectionMethod(UserController::class, $method))->getAttributes(Fleetbase\Attributes\SkipAuthorizationCheck::class))->toHaveCount(0);
+    }
+    expect(Fleetbase\Support\ActionMapper::resolve(user_controller_request('POST', [], null, 'inviteUser'), 'user'))->toBe('create');
+
+    // A role that administers IAM, and an inviter who may add users but holds none of it
+    $db->table('permissions')->insert([
+        ['id' => 'perm-iam-all-role', 'name' => 'iam * role', 'guard_name' => 'sanctum', 'created_at' => $now, 'updated_at' => $now],
+        ['id' => 'perm-iam-all', 'name' => 'iam *', 'guard_name' => 'sanctum', 'created_at' => $now, 'updated_at' => $now],
+        ['id' => 'perm-create-user', 'name' => 'iam create user', 'guard_name' => 'sanctum', 'created_at' => $now, 'updated_at' => $now],
+    ]);
+    $db->table('roles')->insert(['id' => 'IAM Administrator', 'company_uuid' => null, 'name' => 'IAM Administrator', 'guard_name' => 'sanctum', 'created_at' => $now, 'updated_at' => $now]);
+    $db->table('model_has_permissions')->insert([
+        ['permission_id' => 'perm-iam-all-role', 'model_type' => Role::class, 'model_uuid' => 'IAM Administrator'],
+        ['permission_id' => 'perm-create-user', 'model_type' => Fleetbase\Models\CompanyUser::class, 'model_uuid' => 'pivot-owner-1'],
+    ]);
+
+    $invite = fn (array $user) => user_controller()->inviteUser(user_controller_request('POST', ['user' => $user], user_controller_user('owner-1'), 'inviteUser', InviteUserRequest::class));
+
+    // The report: an invite carrying a role with IAM administration
+    $iamRole = $invite(['email' => 'second-account@example.test', 'name' => 'Second Account', 'role_uuid' => 'IAM Administrator']);
+    // The same role given while editing an existing member
+    $onUpdate = user_controller_without_request_validation()->updateRecord(user_controller_request('PATCH', [
+        'user' => ['name' => 'Member One', 'role' => 'IAM Administrator'],
+    ], user_controller_user('owner-1'), 'updateRecord'), 'member-1');
+    // Promoting a managed account through the invite, with permissions attached
+    $promotion = $invite(['email' => 'driver@example.test', 'name' => 'Driver One', 'role_uuid' => 'Dispatcher', 'permissions' => ['perm-iam-all']]);
+
+    expect($iamRole->getStatusCode())->toBe(403)
+        ->and($iamRole->getData(true)['errors'][0])->toContain('"IAM Administrator"')->toContain('"iam * role"')
+        ->and(User::where('email', 'second-account@example.test')->exists())->toBeFalse()
+        ->and($onUpdate->getStatusCode())->toBe(403)
+        ->and($db->table('model_has_roles')->where('model_uuid', 'pivot-member-1')->where('role_id', 'IAM Administrator')->exists())->toBeFalse()
+        ->and($promotion->getStatusCode())->toBe(403)
+        ->and($promotion->getData(true)['errors'][0])->toContain('"iam *"')
+        ->and(user_controller_user('driver-1')->type)->toBe('driver');
+
+    // A role whose permissions the inviter all holds can be given
+    $db->table('model_has_permissions')->insert(['permission_id' => 'perm-iam-all-role', 'model_type' => Fleetbase\Models\CompanyUser::class, 'model_uuid' => 'pivot-owner-1']);
+    $held = $invite(['email' => 'helper@example.test', 'name' => 'Helper', 'role_uuid' => 'IAM Administrator']);
+
+    expect($held->getStatusCode())->toBe(200)
+        ->and(User::where('email', 'helper@example.test')->exists())->toBeTrue();
+});

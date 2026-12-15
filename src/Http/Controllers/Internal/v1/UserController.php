@@ -298,7 +298,7 @@ class UserController extends FleetbaseController
                     return response()->error('The selected role is not available for this organisation.', 404);
                 }
 
-                if ($denied = $this->denyRoleGrant($roleToAssign, $request)) {
+                if ($denied = $this->denyRoleGrant($roleToAssign, $request, $record)) {
                     return $denied;
                 }
             }
@@ -482,15 +482,29 @@ class UserController extends FleetbaseController
     }
 
     /**
-     * Only administrators may grant the Administrator role.
+     * Refuse giving a role the caller may not give ({@see Auth::roleGrantRefusal()}). Keeping a
+     * user's current role is not a grant, so editing someone else's details still works.
      */
-    private function denyRoleGrant(Role $role, Request $request): ?\Illuminate\Http\JsonResponse
+    private function denyRoleGrant(Role $role, Request $request, ?User $subject = null): ?\Illuminate\Http\JsonResponse
     {
-        if (Auth::canGrantRole($role, Auth::getUserFromSession($request))) {
+        if ($subject && $this->subjectHasRole($subject, $role)) {
             return null;
         }
 
-        return response()->error('Only administrators can grant the Administrator role.', 403);
+        $refusal = Auth::roleGrantRefusal($role, Auth::getUserFromSession($request));
+
+        return $refusal ? response()->error($refusal, 403) : null;
+    }
+
+    private function subjectHasRole(User $subject, Role $role): bool
+    {
+        try {
+            $subject->loadAuthorizationRelationship();
+
+            return (bool) $subject->companyUser?->roles->contains(fn ($held) => (string) $held->id === (string) $role->id);
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     private function resolveAssignableRole(string|Role|null $role, ?string $companyUuid = null): ?Role
@@ -865,7 +879,6 @@ class UserController extends FleetbaseController
      *
      * @return \Illuminate\Http\Response
      */
-    #[SkipAuthorizationCheck]
     public function inviteUser(InviteUserRequest $request)
     {
         $data    = $request->input('user');
@@ -886,6 +899,12 @@ class UserController extends FleetbaseController
         // email is promoted to a team member instead of invited.
         $managedUser = $this->findPromotableAccount($email, data_get($data, 'phone'));
         if ($managedUser) {
+            // Promotion also sets permissions and policies, which need the same authority as
+            // creating or editing a user
+            if ($denied = $this->denyGrantEscalation($request, $managedUser)) {
+                return $denied;
+            }
+
             return $this->promoteManagedAccount($managedUser, $request, $role);
         }
 
@@ -1053,7 +1072,6 @@ class UserController extends FleetbaseController
      *
      * @return \Illuminate\Http\Response
      */
-    #[SkipAuthorizationCheck]
     public function resendInvitation(ResendUserInvite $request)
     {
         $user    = User::where('uuid', $request->input('user'))->first();

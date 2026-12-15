@@ -97,6 +97,41 @@ class Auth extends Authentication
     }
 
     /**
+     * Why the actor may not give this role to a user, or null when they may.
+     *
+     * A role gives everything in it, so it follows the same rule as granting permissions and
+     * policies one by one ({@see grantRefusal()}): administrators may give any role, anyone else
+     * only a role whose permissions they all hold themselves. The Administrator role is kept to
+     * administrators ({@see canGrantRole()}). Without this, a member allowed to add users could
+     * give someone (or a second account of their own) a role such as "IAM Administrator" and
+     * reach what they were never given.
+     */
+    public static function roleGrantRefusal(Role $role, ?User $actor): ?string
+    {
+        if (!static::canGrantRole($role, $actor)) {
+            return 'Only administrators can grant the Administrator role.';
+        }
+
+        if ($actor instanceof User && ($actor->isAdmin() || $actor->hasRole('Administrator'))) {
+            return null;
+        }
+
+        $held     = $actor instanceof User ? static::heldPermissionNames($actor) : collect();
+        $included = collect($role->permissions);
+        foreach (collect($role->policies) as $policy) {
+            $included = $included->merge(collect($policy->permissions));
+        }
+
+        foreach ($included as $permission) {
+            if (!static::holdsPermission($held, $permission)) {
+                return "You can't give the role \"{$role->name}\" because it includes the permission \"{$permission->name}\", which you don't have yourself. Choose a role with less access, or ask an administrator to assign it.";
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Why the actor may not grant these permissions and policies (to a user, a role or a
      * policy), or null when they may.
      *
