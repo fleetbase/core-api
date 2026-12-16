@@ -7,6 +7,7 @@ use Fleetbase\Support\FleetbaseBlog;
 use Fleetbase\Support\Http;
 use Fleetbase\Types\Country;
 use Fleetbase\Types\Currency;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -136,6 +137,19 @@ class LookupController extends Controller
         $only    = array_map(fn ($s) => strtolower($s), $request->inputArray('only'));
         $except  = array_map(fn ($s) => strtolower($s), $request->inputArray('except'));
 
+        // The list is static package data and the same for every caller: the answer for
+        // each combination of options is built once and kept, and browsers may keep it too.
+        $cacheKey = 'lookup:countries:' . md5(json_encode([$query, $simple, $columns, $only, $except]));
+        $json     = Cache::remember($cacheKey, now()->addDay(), fn () => $this->buildCountries($query, $simple, $columns, $only, $except)->toJson());
+
+        return JsonResponse::fromJsonString($json)->header('Cache-Control', 'public, max-age=86400');
+    }
+
+    /**
+     * The countries matching the lookup options.
+     */
+    protected function buildCountries(string $query, bool $simple, array $columns, array $only, array $except): \Illuminate\Support\Collection
+    {
         $countries = Country::search($query);
 
         if ($columns) {
@@ -166,7 +180,7 @@ class LookupController extends Controller
             });
         }
 
-        return response()->json($countries->values());
+        return $countries->values();
     }
 
     /**
