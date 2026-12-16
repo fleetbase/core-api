@@ -150,7 +150,7 @@ it('casts api event and request log payloads while preserving response visibilit
         ->and($requestLog->request_body)->toBe(['payload' => ['customer_uuid' => 'customer-1']])
         ->and($requestLog->response_headers)->toBe(['content-type' => ['application/json']])
         ->and($requestLog->response_body)->toBe(['id' => 'order_123'])
-        ->and($requestLog->api_credential_name)->toBe('Dispatch Integration (flb_live_dispatch)')
+        ->and($requestLog->api_credential_name)->toBe('Dispatch Integration (…atch)')
         ->and($requestLog->related_resources)->toBeNull()
         ->and($requestLog->searcheableFields())->toBe(['path', 'method', 'full_url', 'content_type', 'ip_address'])
         ->and($array)->toHaveKey('api_credential_name')
@@ -238,4 +238,46 @@ it('keeps api log relationship foreign and owner keys aligned with uuid columns'
         ->and($webhookLog->apiEvent()->getRelated())->toBeInstanceOf(ApiEvent::class)
         ->and($event->company()->getRelated())->toBeInstanceOf(Company::class)
         ->and($requestLog->apiCredential()->getRelated())->toBeInstanceOf(ApiCredential::class);
+});
+
+it('keeps the API key and other credentials out of request and webhook logs as the console reads them', function () {
+    bind_api_log_models_container();
+
+    // A row stored before logs were redacted on write
+    $requestLog = new ApiRequestLog();
+    $requestLog->setRawAttributes([
+        '_key'              => 'flb_live_secretkey',
+        'request_headers'   => json_encode(['Authorization' => 'Bearer flb_live_secretkey', 'X-Api-Key' => 'flb_live_secretkey', 'Accept' => 'application/json']),
+        'request_body'      => json_encode(['customer' => ['name' => 'Ana', 'password' => 'hunter2']]),
+        'request_raw_body'  => '{"customer":{"name":"Ana","password":"hunter2"}}',
+        'response_body'     => json_encode(['token' => '42|plain-token', 'id' => 'customer_1']),
+        'response_raw_body' => '{"token":"42|plain-token","id":"customer_1"}',
+    ]);
+    $webhookLog = new WebhookRequestLog();
+    $webhookLog->setRawAttributes([
+        '_key'    => 'flb_live_secretkey',
+        'meta'    => json_encode(['api_key' => 'flb_live_secretkey', 'api_event_uuid' => 'event-1']),
+        'headers' => json_encode(['Authorization' => 'Bearer flb_live_secretkey', 'Content-Type' => 'application/json']),
+    ]);
+
+    $request = $requestLog->toArray();
+    $webhook = $webhookLog->toArray();
+    $all     = json_encode([$request, $webhook]);
+
+    expect($request)->not->toHaveKey('_key')
+        ->and($webhook)->not->toHaveKey('_key')
+        ->and($all)->not->toContain('flb_live_secretkey')->not->toContain('hunter2')->not->toContain('plain-token')
+        // What a log is for stays readable
+        ->and($request['request_headers'])->toBe(['Authorization' => 'Bearer [redacted]', 'X-Api-Key' => '[redacted]', 'Accept' => 'application/json'])
+        ->and($request['request_body'])->toBe(['customer' => ['name' => 'Ana', 'password' => '[redacted]']])
+        ->and($request['response_body'])->toBe(['token' => '[redacted]', 'id' => 'customer_1'])
+        ->and($webhook['meta'])->toBe(['api_key' => '[redacted]', 'api_event_uuid' => 'event-1'])
+        ->and($webhook['headers'])->toBe(['Authorization' => 'Bearer [redacted]', 'Content-Type' => 'application/json'])
+        // Hidden from JSON only: the key stays on the record, so rolling it can carry it over
+        ->and($requestLog->_key)->toBe('flb_live_secretkey');
+
+    // Every model that records the key keeps it out of its JSON form
+    foreach ([new Fleetbase\Models\Group(), new Fleetbase\Models\Invite(), new Fleetbase\Models\CompanyUser(), new Fleetbase\Models\User()] as $model) {
+        expect($model->getHidden())->toContain('_key');
+    }
 });

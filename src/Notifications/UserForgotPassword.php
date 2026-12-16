@@ -24,6 +24,12 @@ class UserForgotPassword extends Notification implements ShouldQueue
     public string $url;
 
     /**
+     * The code to send. Kept here because a hashed code's plain value lives only on the
+     * instance that issued it, and a queued notification reloads the model from the database.
+     */
+    public string $code;
+
+    /**
      * Create a new notification instance.
      *
      * @return void
@@ -31,7 +37,8 @@ class UserForgotPassword extends Notification implements ShouldQueue
     public function __construct(?VerificationCode $verificationCode, ?string $url = null)
     {
         $this->verificationCode = $verificationCode;
-        $this->url              = $url ?? Utils::consoleUrl('auth/reset-password/' . $verificationCode->uuid, ['code' => $verificationCode->code]);
+        $this->code             = (string) ($verificationCode->plainCode ?? $verificationCode->code);
+        $this->url              = $url ?? Utils::consoleUrl('auth/reset-password/' . $verificationCode->uuid, ['code' => $this->code]);
     }
 
     /**
@@ -55,7 +62,7 @@ class UserForgotPassword extends Notification implements ShouldQueue
             ->subject('Your password reset link for ' . config('app.name'))
             ->greeting('Hello, ' . $notifiable->name)
             ->line('Looks like you (or someone phishy) has requested to reset your password. If you did not request a password reset link, ignore this email. If you have indeed forgot your password click the button below to reset your password using the code provided below.')
-            ->line('Your password reset code:  ' . $this->verificationCode->code)
+            ->line('Your password reset code:  ' . $this->code)
             ->action('Reset Password', $this->url);
     }
 
@@ -67,7 +74,7 @@ class UserForgotPassword extends Notification implements ShouldQueue
     public function toArray($notifiable)
     {
         return [
-            'code' => $this->verificationCode->code,
+            'code' => $this->code,
         ];
     }
 }

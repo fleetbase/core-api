@@ -10,7 +10,6 @@ use Fleetbase\Models\File;
 use Fleetbase\Services\ImageService;
 use Fleetbase\Support\Utils;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 
 class FileController extends FleetbaseController
 {
@@ -42,7 +41,12 @@ class FileController extends FleetbaseController
         $disk   = $request->input('disk', config('filesystems.default'));
         $bucket = $request->input('bucket', config('filesystems.disks.' . $disk . '.bucket', config('filesystems.disks.s3.bucket')));
         $type   = $request->input('type');
-        $path   = $request->input('path', 'uploads');
+
+        try {
+            $path = File::sanitizeUploadFolder($request->input('path'));
+        } catch (\InvalidArgumentException $e) {
+            return response()->error($e->getMessage(), 422);
+        }
 
         // Image resize parameters
         $resize        = $request->input('resize');
@@ -167,8 +171,6 @@ class FileController extends FleetbaseController
         $disk        = $request->input('disk', config('filesystems.default'));
         $bucket      = $request->input('bucket', config('filesystems.disks.' . $disk . '.bucket', config('filesystems.disks.s3.bucket')));
         $data        = $request->input('data');
-        $path        = $request->input('path', 'uploads');
-        $fileName    = $request->input('file_name');
         $fileType    = $request->input('file_type', 'image');
         $contentType = $request->input('content_type', 'image/png');
         $subjectId   = $request->input('subject_uuid');
@@ -187,9 +189,12 @@ class FileController extends FleetbaseController
             return response()->error('Oops! Looks like no data was provided for upload.', 400);
         }
 
-        // Correct $path for uploads
-        if (Str::startsWith($path, 'uploads') && $disk === 'uploads') {
-            $path = str_replace('uploads/', '', $path);
+        // The client names the folder and the file; neither may leave the upload area.
+        try {
+            $path     = File::sanitizeUploadFolderForDisk($request->input('path'), $disk);
+            $fileName = File::sanitizeUploadFileName($request->input('file_name'));
+        } catch (\InvalidArgumentException $e) {
+            return response()->error($e->getMessage(), 422);
         }
 
         // Decode base64
@@ -253,8 +258,8 @@ class FileController extends FleetbaseController
             }
         }
 
-        // Upload to storage
-        $fullPath = $path . '/' . $fileName;
+        // Upload to storage, under a new key if the name is taken, so no existing object is replaced
+        $fullPath = File::availableStorageKey($disk, $path, $fileName);
 
         try {
             $uploaded = Storage::disk($disk)->put($fullPath, $decoded);
@@ -274,7 +279,7 @@ class FileController extends FleetbaseController
                 'subject_uuid'      => $subjectId,
                 'subject_type'      => Utils::getMutationType($subjectType),
                 'disk'              => $disk,
-                'original_filename' => basename($fullPath),
+                'original_filename' => $fileName,
                 'extension'         => pathinfo($fullPath, PATHINFO_EXTENSION),
                 'content_type'      => $contentType,
                 'path'              => $fullPath,
@@ -331,6 +336,12 @@ class FileController extends FleetbaseController
         $file     = File::where('uuid', $fileId)
             ->where('company_uuid', session('company'))
             ->firstOrFail();
+
+        // Purge backups and other server data are never served, whatever a record points to.
+        if ($file->isInReservedStorageFolder()) {
+            abort(403, 'This file is stored in a folder reserved for server data and cannot be downloaded.');
+        }
+
         $disk     = $file->disk ?: config('filesystems.default');
         $filename = $file->original_filename ?: basename($file->path);
 

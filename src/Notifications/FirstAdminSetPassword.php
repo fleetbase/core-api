@@ -16,9 +16,15 @@ class FirstAdminSetPassword extends Notification
 {
     public string $url;
 
+    /**
+     * The code to send: a hashed code's plain value lives only on the instance that issued it.
+     */
+    public string $code;
+
     public function __construct(public VerificationCode $verificationCode, public string $organizationName)
     {
-        $this->url = Utils::consoleUrl('auth/reset-password/' . $verificationCode->uuid, ['code' => $verificationCode->code]);
+        $this->code = (string) ($verificationCode->plainCode ?? $verificationCode->code);
+        $this->url  = Utils::consoleUrl('auth/reset-password/' . $verificationCode->uuid, ['code' => $this->code]);
     }
 
     public function via($notifiable)
@@ -33,12 +39,12 @@ class FirstAdminSetPassword extends Notification
             ->greeting('Hello, ' . $notifiable->name)
             ->line('Fleetbase is installed, and you are the administrator of ' . $this->organizationName . '.')
             ->line('Choose a password to sign in. The link works for ' . FirstAccountService::SET_PASSWORD_HOURS . ' hours. After that, use "Forgot password" on the sign-in page.')
-            ->line('Your code: ' . $this->verificationCode->code)
+            ->line('Your code: ' . $this->code)
             ->action('Set your password', $this->url);
     }
 
     public function toArray($notifiable)
     {
-        return ['code' => $this->verificationCode->code];
+        return ['code' => $this->code];
     }
 }

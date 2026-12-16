@@ -625,3 +625,33 @@ it('stores uploads under an extension that matches their contents and never a sc
     expect(File::randomFileNameFromRequest($request))->toEndWith('.png')
         ->and(File::randomFileNameFromRequest($request, 'file', 'webp'))->toEndWith('.webp');
 });
+
+it('checks client supplied upload folders and file names before anything is stored', function () {
+    $refusal = function (callable $check): ?string {
+        try {
+            $check();
+        } catch (InvalidArgumentException $e) {
+            return $e->getMessage();
+        }
+
+        return null;
+    };
+
+    expect(File::isReservedStoragePath(null))->toBeFalse()
+        ->and(File::isReservedStoragePath(''))->toBeFalse()
+        ->and(File::sanitizeUploadFolder(null))->toBe('uploads')
+        ->and(File::sanitizeUploadFolder('documents/2026/'))->toBe('documents/2026')
+        ->and($refusal(fn () => File::sanitizeUploadFolder(['uploads'])))->toBe('The upload "path" must be a folder name such as "uploads/documents".')
+        ->and($refusal(fn () => File::sanitizeUploadFolder(str_repeat('a', 256))))->toBe('The upload "path" must be at most 255 characters long.')
+        ->and($refusal(fn () => File::sanitizeUploadFolder("uploads/\0backups")))->toBe('The upload "path" must not contain control characters.')
+        ->and($refusal(fn () => File::sanitizeUploadFolder('///')))->toBe('The upload "path" must be relative, e.g. "uploads/documents", and must not start with "/".')
+        // On the uploads disk the leading "uploads/" is dropped, so what is left is checked again
+        ->and(File::sanitizeUploadFolderForDisk('uploads/documents', 'uploads'))->toBe('documents')
+        ->and(File::sanitizeUploadFolderForDisk('uploads/backups', 's3'))->toBe('uploads/backups')
+        ->and($refusal(fn () => File::sanitizeUploadFolderForDisk('uploads/backups', 'uploads')))->toBe('The upload "path" cannot be inside "backups"; that folder holds server data. Use a folder such as "uploads".')
+        ->and(File::sanitizeUploadFileName('  photo.jpg '))->toBe('photo.jpg')
+        ->and($refusal(fn () => File::sanitizeUploadFileName(null)))->toBe('Please provide a "file_name", e.g. "photo.jpg".')
+        ->and($refusal(fn () => File::sanitizeUploadFileName('   ')))->toBe('Please provide a "file_name", e.g. "photo.jpg".')
+        ->and($refusal(fn () => File::sanitizeUploadFileName(str_repeat('a', 252) . '.jpg')))->toBe('The "file_name" must be at most 255 characters long.')
+        ->and($refusal(fn () => File::sanitizeUploadFileName("photo\n.jpg")))->toBe('The "file_name" must not contain control characters.');
+});

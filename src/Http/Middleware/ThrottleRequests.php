@@ -7,10 +7,17 @@ use Fleetbase\Support\ApiRateLimits;
 use Fleetbase\Support\PlatformApi;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Routing\Middleware\ThrottleRequests as ThrottleRequestsMiddleware;
+use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\Log;
 
 class ThrottleRequests extends ThrottleRequestsMiddleware
 {
+    /**
+     * Middleware groups that authenticate the request after this middleware has run. A
+     * credential only identifies the consumer on a route in one of these.
+     */
+    protected const AUTHENTICATED_GROUPS = ['fleetbase.api', 'fleetbase.api-or-platform', 'fleetbase.protected'];
+
     /**
      * Handle an incoming request.
      *
@@ -124,7 +131,7 @@ class ThrottleRequests extends ThrottleRequestsMiddleware
             return ['type' => 'platform', 'label' => 'Platform token', 'detail' => $request->ip(), 'company_uuid' => null];
         }
 
-        if ($credential = $this->extractApiKey($request)) {
+        if ($credential = $this->routeCredential($request)) {
             return ApiRateLimits::identify($credential);
         }
 
@@ -148,10 +155,13 @@ class ThrottleRequests extends ThrottleRequestsMiddleware
      * a domain, so every tenant, API key and console visitor shared one bucket: a single
      * busy integration returned 429 to the entire platform.
      *
-     * The presented credential identifies the consumer without a database lookup, so the
-     * key is the hashed credential. Only requests carrying no credential fall back to the
-     * user, then the IP. The first path segment ("v1", "int", ...) keeps the public API and
-     * the console's public routes in separate buckets.
+     * So a credential that resolves to a real consumer on a route that authenticates is
+     * keyed by its hash. Anything else falls back to the user, then the IP: this runs before
+     * authentication, and a header the caller can change on every request must not buy a
+     * new bucket. That covers a made-up credential anywhere, and any credential at all on a
+     * public route such as login or verify-email, where it isn't what the request is
+     * authorized by. The first path segment ("v1", "int", ...) keeps the public API and the
+     * console's public routes in separate buckets.
      *
      * @param \Illuminate\Http\Request $request
      *
@@ -168,7 +178,8 @@ class ThrottleRequests extends ThrottleRequestsMiddleware
             return sha1($scope . '|platform|' . $request->ip());
         }
 
-        if ($credential = $this->extractApiKey($request)) {
+        $credential = $this->routeCredential($request);
+        if ($credential && ApiRateLimits::identify($credential)['type'] !== 'unknown') {
             return sha1($scope . '|credential|' . $credential);
         }
 
@@ -187,6 +198,24 @@ class ThrottleRequests extends ThrottleRequestsMiddleware
     protected function presentsPlatformToken($request): bool
     {
         return PlatformApi::isPlatformToken($request->bearerToken());
+    }
+
+    /**
+     * The credential presented to a route that authenticates. A public route has none.
+     *
+     * @param \Illuminate\Http\Request $request
+     *
+     * @return string|null
+     */
+    protected function routeCredential($request)
+    {
+        $route = $request->route();
+
+        if (!$route instanceof Route || !array_intersect(static::AUTHENTICATED_GROUPS, $route->middleware())) {
+            return null;
+        }
+
+        return $this->extractApiKey($request);
     }
 
     /**

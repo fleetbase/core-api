@@ -385,7 +385,7 @@ namespace {
         $loginRules = (new Fleetbase\Http\Requests\LoginRequest())->rules();
         $twoFaRules = (new TwoFaValidationRequest())->rules();
 
-        expect($loginRules['identity'])->toBe(['required'])
+        expect($loginRules['identity'])->toBe(['required', 'string'])
             ->and($loginRules['identity'])->not->toContain('exists:users,email')
             ->and($loginRules['password'])->toBe(['required'])
             ->and((new Fleetbase\Http\Requests\LoginRequest())->authorize())->toBeTrue()
@@ -400,14 +400,27 @@ namespace {
     it('keeps login validation errors generic and correctly shaped', function () {
         $login = new RequestContractsLoginRequestProbe();
 
-        $singleError = $login->triggerFailedValidation(new RequestContractsValidatorFake([
-            'identity' => ['An email address or phone number is required.'],
-        ]));
+        route_request(Fleetbase\Http\Requests\LoginRequest::class, '/int/v1/auth/login', 'POST');
 
-        $multipleErrors = $login->triggerFailedValidation(new RequestContractsValidatorFake([
+        // Throwing is what stops the request: a response returned from here would be ignored.
+        $failure = function (array $errors) use ($login) {
+            try {
+                $login->triggerFailedValidation(new RequestContractsValidatorFake($errors));
+            } catch (ValidationException $exception) {
+                return $exception->getResponse();
+            }
+
+            throw new RuntimeException('Failed login validation did not stop the request.');
+        };
+
+        $singleError = $failure([
+            'identity' => ['An email address or phone number is required.'],
+        ]);
+
+        $multipleErrors = $failure([
             'identity' => ['An email address or phone number is required.'],
             'password' => ['A password is required.'],
-        ]));
+        ]);
 
         expect($singleError->getStatusCode())->toBe(422)
             ->and($singleError->getData(true))->toBe([
@@ -421,6 +434,25 @@ namespace {
                 ],
             ]);
     });
+
+    it('rejects login and password reset input that is not a string', function (mixed $value) {
+        $factory = new Illuminate\Validation\Factory(new Illuminate\Translation\Translator(new Illuminate\Translation\ArrayLoader(), 'en'));
+        $login   = (new Fleetbase\Http\Requests\LoginRequest())->rules();
+        $reset   = (new ResetPasswordRequest())->rules();
+        $valid   = fn (array $input, array $rules) => !$factory->make($input, $rules)->fails();
+
+        expect($valid(['identity' => 'ada@example.test'], ['identity' => $login['identity']]))->toBeTrue()
+            ->and($valid(['identity' => $value], ['identity' => $login['identity']]))->toBeFalse()
+            ->and($valid(['code' => '123456', 'link' => 'link-uuid'], ['code' => $reset['code'], 'link' => $reset['link']]))->toBeTrue()
+            ->and($valid(['code' => $value, 'link' => 'link-uuid'], ['code' => $reset['code'], 'link' => $reset['link']]))->toBeFalse()
+            ->and($valid(['code' => '123456', 'link' => $value], ['code' => $reset['code'], 'link' => $reset['link']]))->toBeFalse();
+    })->with([
+        'zero'    => [0],
+        'integer' => [123456],
+        'true'    => [true],
+        'array'   => [['123456']],
+        'object'  => [['a' => 'b']],
+    ]);
 
     it('keeps signup onboarding and password rules strict', function () {
         $signup       = new SignUpRequest();
@@ -788,8 +820,8 @@ namespace {
             ->and($confirmRule->message())->toBe('The current password provided is invalid.')
             ->and($validate->messages()['password.uncompromised'])->toContain('data breach')
             ->and((new ResetPasswordRequest())->authorize())->toBeTrue()
-            ->and($resetRules['code'])->toBe(['required', 'exists:verification_codes,code'])
-            ->and($resetRules['link'])->toBe(['required', 'exists:verification_codes,uuid'])
+            ->and($resetRules['code'])->toBe(['required', 'string'])
+            ->and($resetRules['link'])->toBe(['required', 'string'])
             ->and(request_rule_strings($resetRules['password']))->toContain('required', 'confirmed', 'string')
             ->and($resetRules['password_confirmation'])->toBe(['required', 'string'])
             ->and((new ResetPasswordRequest())->messages()['code'])->toBe('Invalid password reset request!')

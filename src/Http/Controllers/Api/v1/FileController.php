@@ -12,7 +12,6 @@ use Fleetbase\Models\File;
 use Fleetbase\Support\Utils;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 
 class FileController extends Controller
 {
@@ -29,7 +28,12 @@ class FileController extends Controller
         $bucket      = $request->input('bucket', config('filesystems.disks.' . $disk . '.bucket', config('filesystems.disks.s3.bucket')));
         $type        = $request->input('type');
         $size        = $request->input('file_size', $request->file->getSize());
-        $path        = $request->input('path', 'uploads');
+
+        try {
+            $path = File::sanitizeUploadFolder($request->input('path'));
+        } catch (\InvalidArgumentException $e) {
+            return response()->apiError($e->getMessage(), 422);
+        }
 
         // Generate a filename
         $fileName = File::randomFileNameFromRequest($request);
@@ -78,8 +82,6 @@ class FileController extends Controller
         $disk        = $request->input('disk', config('filesystems.default'));
         $bucket      = $request->input('bucket', config('filesystems.disks.' . $disk . '.bucket', config('filesystems.disks.s3.bucket')));
         $data        = $request->input('data');
-        $path        = $request->input('path', 'uploads');
-        $fileName    = $request->input('file_name');
         $fileType    = $request->input('file_type', 'image');
         $contentType = $request->input('content_type', 'image/png');
 
@@ -87,13 +89,16 @@ class FileController extends Controller
             return response()->apiError('Oops! Looks like nodata was provided for upload.', 400);
         }
 
-        // Correct $path for uploads
-        if (Str::startsWith($path, 'uploads') && $disk === 'uploads') {
-            $path = str_replace('uploads/', '', $path);
+        // The client names the folder and the file; neither may leave the upload area.
+        try {
+            $path     = File::sanitizeUploadFolderForDisk($request->input('path'), $disk);
+            $fileName = File::sanitizeUploadFileName($request->input('file_name'));
+        } catch (\InvalidArgumentException $e) {
+            return response()->apiError($e->getMessage(), 422);
         }
 
-        // Set the full file path
-        $fullPath = $path . '/' . $fileName;
+        // Set the full file path, under a new key if the name is taken, so no existing object is replaced
+        $fullPath = File::availableStorageKey($disk, $path, $fileName);
         $uploaded = false;
 
         // Upload file to path
@@ -114,7 +119,7 @@ class FileController extends Controller
                 'company_uuid'      => session('company'),
                 'uploader_uuid'     => session('user'),
                 'disk'              => $disk,
-                'original_filename' => basename($fullPath),
+                'original_filename' => $fileName,
                 'extension'         => 'png',
                 'content_type'      => $contentType,
                 'path'              => $fullPath,
@@ -140,8 +145,6 @@ class FileController extends Controller
      */
     public function download(?string $id, DownloadFileRequest $request)
     {
-        $disk = $request->input('disk', config('filesystems.default'));
-
         // Find for the file
         try {
             $file = File::findRecordOrFail($id);
@@ -154,8 +157,14 @@ class FileController extends Controller
             );
         }
 
+        // Purge backups and other server data are never served, whatever a record points to.
+        if ($file->isInReservedStorageFolder()) {
+            return response()->apiError('This file is stored in a folder reserved for server data and cannot be downloaded.', 403);
+        }
+
+        // The object is read from the disk the server stored it on; a `disk` in the request is ignored.
         /** @var \Illuminate\Filesystem\FilesystemAdapter $filesystem */
-        $filesystem = Storage::disk($disk);
+        $filesystem = $file->getFilesystem();
 
         return $filesystem->download($file->path, $file->original_filename);
     }

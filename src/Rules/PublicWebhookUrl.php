@@ -2,6 +2,7 @@
 
 namespace Fleetbase\Rules;
 
+use Fleetbase\Support\NetworkAddress;
 use Illuminate\Contracts\Validation\Rule;
 
 class PublicWebhookUrl implements Rule
@@ -44,11 +45,7 @@ class PublicWebhookUrl implements Rule
 
     protected function isBlockedHostname(string $host): bool
     {
-        return $host === 'localhost'
-            || str_ends_with($host, '.localhost')
-            || $host === 'metadata.google.internal'
-            || $host === 'metadata'
-            || str_ends_with($host, '.internal');
+        return NetworkAddress::isBlockedHostname($host);
     }
 
     protected function resolveHost(string $host): array
@@ -77,54 +74,11 @@ class PublicWebhookUrl implements Rule
 
     protected function isBlockedIp(string $ip): bool
     {
-        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-            return true;
-        }
-
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            foreach ($this->blockedIpv4Ranges() as $range) {
-                if ($this->ipv4InCidr($ip, $range)) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    protected function blockedIpv4Ranges(): array
-    {
-        return [
-            '0.0.0.0/8',
-            '10.0.0.0/8',
-            '100.64.0.0/10',
-            '127.0.0.0/8',
-            '169.254.0.0/16',
-            '172.16.0.0/12',
-            '192.0.0.0/24',
-            '192.0.2.0/24',
-            '192.168.0.0/16',
-            '198.18.0.0/15',
-            '198.51.100.0/24',
-            '203.0.113.0/24',
-            '224.0.0.0/4',
-            '240.0.0.0/4',
-        ];
+        return NetworkAddress::isBlockedIp($ip);
     }
 
     protected function ipv4InCidr(string $ip, string $cidr): bool
     {
-        [$subnet, $bits] = explode('/', $cidr);
-
-        $ipLong     = ip2long($ip);
-        $subnetLong = ip2long($subnet);
-
-        if ($ipLong === false || $subnetLong === false) {
-            return false;
-        }
-
-        $mask = -1 << (32 - (int) $bits);
-
-        return ($ipLong & $mask) === ($subnetLong & $mask);
+        return NetworkAddress::ipv4InCidr($ip, $cidr);
     }
 }

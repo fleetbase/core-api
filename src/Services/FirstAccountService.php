@@ -7,7 +7,6 @@ use Fleetbase\Models\User;
 use Fleetbase\Models\VerificationCode;
 use Fleetbase\Notifications\FirstAdminReady;
 use Fleetbase\Notifications\FirstAdminSetPassword;
-use Fleetbase\Support\Utils;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -76,13 +75,10 @@ class FirstAccountService
 
             if ($notify) {
                 if ($password === null || $password === '') {
-                    $code = VerificationCode::create([
-                        'subject_uuid' => $user->uuid,
-                        'subject_type' => Utils::getModelClassName($user),
-                        'for'          => 'password_reset',
-                        'expires_at'   => Carbon::now()->addHours(self::SET_PASSWORD_HOURS),
-                        'meta'         => ['email' => $email],
-                        'status'       => 'active',
+                    // Stored hashed, like every password reset code
+                    $code = VerificationCode::issue($user, 'password_reset', [
+                        'expireAfter' => Carbon::now()->addHours(self::SET_PASSWORD_HOURS),
+                        'meta'        => ['email' => $email],
                     ]);
                     $user->notifyNow(new FirstAdminSetPassword($code, $organizationName));
                 } else {

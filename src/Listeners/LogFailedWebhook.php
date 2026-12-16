@@ -5,6 +5,7 @@ namespace Fleetbase\Listeners;
 use Fleetbase\Models\ApiCredential;
 use Fleetbase\Models\WebhookRequestLog;
 use Fleetbase\Webhook\Events\WebhookCallFailedEvent;
+use Fleetbase\Webhook\WebhookLogConnection;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\PersonalAccessToken;
 
@@ -23,8 +24,8 @@ class LogFailedWebhook
         $stats = $event->transferStats;
         /** @var float $transferTime The time it took for the webhook to get a response */
         $transferTime = $stats->getTransferTime();
-        /** @var string $connection The db connection the webhook was called on */
-        $connection = (bool) data_get($event, 'meta.is_sandbox') ? 'sandbox' : 'mysql';
+        /** @var string $connection The db connection holding the api event and webhook endpoint this log references */
+        $connection = WebhookLogConnection::fromMeta($event->meta);
 
         // Get API credential
         $apiCredentialUuid = data_get($event, 'meta.api_credential_uuid');
@@ -52,12 +53,12 @@ class LogFailedWebhook
         ];
 
         // Validate api credential, if not uuid then it could be internal
-        if ($apiCredentialUuid && Str::isUuid($apiCredentialUuid) && ApiCredential::where('uuid', $apiCredentialUuid)->exists()) {
+        if ($apiCredentialUuid && Str::isUuid($apiCredentialUuid) && ApiCredential::on($connection)->where('uuid', $apiCredentialUuid)->exists()) {
             $data['api_credential_uuid'] = $apiCredentialUuid;
         }
 
         // Check if it was a personal access token which made the request
-        if ($accessTokenId && is_numeric($accessTokenId) && PersonalAccessToken::where('id', $accessTokenId)->exists()) {
+        if ($accessTokenId && is_numeric($accessTokenId) && PersonalAccessToken::on($connection)->where('id', $accessTokenId)->exists()) {
             $data['access_token_id'] = (int) $accessTokenId;
         }
 

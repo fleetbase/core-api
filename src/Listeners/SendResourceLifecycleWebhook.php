@@ -10,6 +10,7 @@ use Fleetbase\Models\WebhookEndpoint;
 use Fleetbase\Models\WebhookRequestLog;
 use Fleetbase\Support\Utils;
 use Fleetbase\Webhook\WebhookCall;
+use Fleetbase\Webhook\WebhookLogConnection;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
@@ -45,14 +46,89 @@ class SendResourceLifecycleWebhook implements ShouldQueue
         // The context serialized on the event is the only trustworthy source for this job. A long
         // running queue worker keeps its session between jobs, so the context left behind by a
         // previously handled event must never be preferred over, or leak into, this one.
-        $context        = static::resolveEventContext($event);
-        $restoreSession = $this->applySessionContext($context);
+        $context           = static::resolveEventContext($event);
+        $restoreSession    = $this->applySessionContext($context);
+        $restoreConnection = $this->applyDatabaseContext($context);
 
         try {
             $this->sendWebhooksForEvent($event, $context);
         } finally {
+            $restoreConnection();
             $restoreSession();
         }
+    }
+
+    /**
+     * Whether the event was raised by a sandbox (test mode) request.
+     *
+     * Console requests in sandbox mode carry `is_sandbox` while their api environment stays `live`,
+     * and test mode api keys carry the `test` api environment, so either marks a sandbox event.
+     *
+     * @param array<string, mixed> $context
+     */
+    public static function isSandboxContext(array $context): bool
+    {
+        return (bool) ($context['is_sandbox'] ?? false) || ($context['api_environment'] ?? null) === 'test';
+    }
+
+    /**
+     * The database connection holding the event's records: the sandbox database for sandbox events,
+     * and the live database otherwise.
+     *
+     * @param array<string, mixed> $context
+     */
+    public static function databaseConnectionFor(array $context): string
+    {
+        if (static::isSandboxContext($context)) {
+            return WebhookLogConnection::SANDBOX;
+        }
+
+        $current = config('fleetbase.connection.db');
+
+        return is_string($current) && $current !== '' && $current !== WebhookLogConnection::SANDBOX ? $current : WebhookLogConnection::LIVE;
+    }
+
+    /**
+     * The webhook endpoint mode which may receive the event: sandbox events go to `test` endpoints
+     * only, and live events go to `live` endpoints only.
+     *
+     * @param array<string, mixed> $context
+     */
+    public static function endpointModeFor(array $context): string
+    {
+        return static::isSandboxContext($context) ? 'test' : 'live';
+    }
+
+    /**
+     * Point the default database connection at the database the event was raised against.
+     *
+     * The request that raised the event switched `database.default` and `fleetbase.connection.db`
+     * to the sandbox connection for that request only (see Auth::setSandboxSession). A queue worker
+     * starts on the live connection, so without this the api event, the webhook endpoints and the
+     * event's model would all be read from and written to the live database for a sandbox event.
+     * Both keys name a connection rather than change one, so no connection needs to be purged.
+     *
+     * @param array<string, mixed> $context
+     *
+     * @return callable a callback which restores both config keys to their previous values
+     */
+    protected function applyDatabaseContext(array $context): callable
+    {
+        $previous = [
+            'database.default'        => config('database.default'),
+            'fleetbase.connection.db' => config('fleetbase.connection.db'),
+        ];
+
+        $connection = static::databaseConnectionFor($context);
+
+        config([
+            'database.default'        => $connection,
+            'fleetbase.connection.db' => $connection,
+        ]);
+
+        return function () use ($previous) {
+            config($previous);
+        };
     }
 
     /**
@@ -69,8 +145,8 @@ class SendResourceLifecycleWebhook implements ShouldQueue
         $apiCredentialId = $context['api_credential'];
         $apiKey          = $context['api_key'];
         $apiSecret       = $context['api_secret'];
-        $apiEnvironment  = $context['api_environment'];
-        $isSandbox       = $context['is_sandbox'];
+        $isSandbox       = static::isSandboxContext($context);
+        $connection      = static::databaseConnectionFor($context);
 
         // Compute the event payload exactly once so the persisted ApiEvent record and the
         // outbound webhook body are guaranteed to be identical. $event->getEventData() resolves
@@ -89,29 +165,30 @@ class SendResourceLifecycleWebhook implements ShouldQueue
         ];
 
         // Validate api credential, if not uuid then it could be internal
-        if ($apiCredentialId && Str::isUuid($apiCredentialId) && ApiCredential::where('uuid', $apiCredentialId)->exists()) {
+        if ($apiCredentialId && Str::isUuid($apiCredentialId) && ApiCredential::on($connection)->where('uuid', $apiCredentialId)->exists()) {
             $eventData['api_credential_uuid'] = $apiCredentialId;
         }
 
         // Check if it was a personal access token which made the request
-        if ($apiCredentialId && is_numeric($apiCredentialId) && PersonalAccessToken::where('id', $apiCredentialId)->exists()) {
+        if ($apiCredentialId && is_numeric($apiCredentialId) && PersonalAccessToken::on($connection)->where('id', $apiCredentialId)->exists()) {
             $eventData['access_token_id'] = (int) $apiCredentialId;
         }
 
         try {
             // log the api event
-            $apiEvent = ApiEvent::create($eventData);
+            $apiEvent = ApiEvent::on($connection)->create($eventData);
         } catch (\Exception|QueryException $e) {
             logger()->error($e->getMessage());
 
             return;
         }
 
-        // get all webhooks for current company
-        $webhooks = WebhookEndpoint::where([
+        // Get the company's enabled endpoints for the event's mode. Sandbox events are only sent to
+        // test mode endpoints, so test data never reaches an endpoint registered for live traffic.
+        $webhooks = WebhookEndpoint::on($connection)->where([
             'company_uuid' => $companyId,
             'status'       => 'enabled',
-            'mode'         => $apiEnvironment,
+            'mode'         => static::endpointModeFor($context),
         ])->get();
 
         // Send Webhook for event
@@ -122,20 +199,20 @@ class SendResourceLifecycleWebhook implements ShouldQueue
             }
 
             $durationStart = now();
-            $connection    = $isSandbox ? 'sandbox' : 'mysql';
 
             try {
                 // Send Webhook for the event
                 WebhookCall::create()
                     ->meta([
-                        'is_sandbox'          => $isSandbox,
-                        'api_key'             => $apiKey,
-                        'api_credential_uuid' => data_get($apiEvent, 'api_credential_uuid'),
-                        'access_token_id'     => data_get($apiEvent, 'access_token_id'),
-                        'company_uuid'        => $webhook->company_uuid,
-                        'api_event_uuid'      => $apiEvent->uuid,
-                        'webhook_uuid'        => $webhook->uuid,
-                        'sent_at'             => Carbon::now(),
+                        'is_sandbox'                   => $isSandbox,
+                        WebhookLogConnection::META_KEY => $connection,
+                        'api_key'                      => $apiKey,
+                        'api_credential_uuid'          => data_get($apiEvent, 'api_credential_uuid'),
+                        'access_token_id'              => data_get($apiEvent, 'access_token_id'),
+                        'company_uuid'                 => $webhook->company_uuid,
+                        'api_event_uuid'               => $apiEvent->uuid,
+                        'webhook_uuid'                 => $webhook->uuid,
+                        'sent_at'                      => Carbon::now(),
                     ])
                     ->url($webhook->url)
                     ->payload($payload)

@@ -990,3 +990,39 @@ test('auth support resolves user timezone before company and app fallbacks', fun
 
     expect(Auth::getUserTimezone($fallbackRequest))->toBe('UTC');
 });
+
+test('auth support counts the permissions in a role\'s policies when someone outside the organization gives it', function () {
+    auth_support_fixtures();
+
+    $permission       = new Permission();
+    $permission->name = 'iam delete user';
+    $policy           = new Policy();
+    $policy->name     = 'UserManagement';
+    $policy->setRelation('permissions', collect([$permission]));
+    $role       = new Role();
+    $role->name = 'User Manager';
+    $role->setRelation('permissions', collect());
+    $role->setRelation('policies', collect([$policy]));
+    $emptyRole       = new Role();
+    $emptyRole->name = 'Viewer';
+    $emptyRole->setRelation('permissions', collect());
+    $emptyRole->setRelation('policies', collect());
+
+    // Not a member of the current organization, so they hold no permissions in it
+    $actor = new class extends User {
+        public function hasRole($roles, ?string $guard = null): bool
+        {
+            return false;
+        }
+
+        public function loadAuthorizationRelationship(): void
+        {
+        }
+    };
+    $actor->setRawAttributes(['uuid' => 'outsider-1', 'type' => 'user']);
+    $actor->setRelation('companyUser', null);
+
+    expect(Auth::roleGrantRefusal($role, $actor))
+        ->toBe('You can\'t give the role "User Manager" because it includes the permission "iam delete user", which you don\'t have yourself. Choose a role with less access, or ask an administrator to assign it.')
+        ->and(Auth::roleGrantRefusal($emptyRole, $actor))->toBeNull();
+});

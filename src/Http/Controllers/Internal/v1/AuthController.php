@@ -37,6 +37,11 @@ use Laravel\Sanctum\PersonalAccessToken;
 class AuthController extends Controller
 {
     /**
+     * What a code flow answers once wrong guesses have locked the code.
+     */
+    private const TOO_MANY_WRONG_CODES = 'Too many wrong codes. Request a new code.';
+
+    /**
      * Authenticates a user by email and responds with an auth token.
      *
      * @return \Illuminate\Http\Response
@@ -255,8 +260,14 @@ class AuthController extends Controller
         $token = Str::random(40);
         $user  = User::where('email', $email)->first();
 
-        if (!$user) {
-            return response()->error('No user found with provided email address.');
+        // Only an account waiting to be verified gets a working session. Every other address
+        // gets an answer of the same shape that no other route accepts, so this route can't
+        // be used to tell which addresses have accounts.
+        if (!$user || $user->isVerified()) {
+            return response()->json([
+                'token'   => $token,
+                'session' => base64_encode($token),
+            ]);
         }
 
         // If opted to send verification token along with session
@@ -272,9 +283,11 @@ class AuthController extends Controller
             'user_uuid' => $user->uuid,
         ]), 'EX', 600);
 
+        // The session is the token, not the user's uuid: OnboardController resolves it
+        // through the stored session, so the uuid is never handed out.
         return response()->json([
             'token'   => $token,
-            'session' => base64_encode($user->uuid),
+            'session' => base64_encode($token),
         ]);
     }
 
@@ -342,14 +355,16 @@ class AuthController extends Controller
             return response()->error('User is already verified.');
         }
 
-        $verificationCode = VerificationCode::where('subject_uuid', $user->uuid)
-            ->where('for', 'email_verification')
-            ->where('status', 'active')
-            ->where('code', $code)
-            ->first();
+        // Wrong codes count against the code under a row lock, and lock it after MAX_ATTEMPTS
+        $verificationCode = VerificationCode::attempt(
+            VerificationCode::activeForSubjectQuery('email_verification', $user->uuid, true)->whereIn('status', ['active', VerificationCode::STATUS_LOCKED]),
+            $code,
+            VerificationCode::MAX_ATTEMPTS,
+            $outcome
+        );
 
         if (!$verificationCode) {
-            return response()->error('Invalid verification code.');
+            return response()->error($outcome === VerificationCode::CHECK_LOCKED ? self::TOO_MANY_WRONG_CODES : 'Invalid verification code.');
         }
 
         // Verify the user using the verification code
@@ -434,14 +449,10 @@ class AuthController extends Controller
             ->where('status', 'active')
             ->delete();
 
-        // create verification code
-        $verificationCode = VerificationCode::create([
-            'subject_uuid' => $user->uuid,
-            'subject_type' => Utils::getModelClassName($user),
-            'for'          => 'password_reset',
-            'expires_at'   => Carbon::now()->addMinutes(15),
-            'meta'         => ['email' => $email],
-            'status'       => 'active',
+        // The code is stored as an HMAC: the table never holds a code that would reset a password
+        $verificationCode = VerificationCode::issue($user, 'password_reset', [
+            'expireAfter' => Carbon::now()->addMinutes(15),
+            'meta'        => ['email' => $email],
         ]);
 
         // notify user of password reset
@@ -457,15 +468,26 @@ class AuthController extends Controller
      */
     public function resetPassword(ResetPasswordRequest $request)
     {
-        $verificationCode = VerificationCode::where('uuid', $request->input('link'))
-            ->where('code', $request->input('code'))
-            ->where('for', 'password_reset')
-            ->where('status', 'active')
-            ->with(['subject'])
-            ->first();
+        $link     = $request->input('link');
+        $code     = $request->input('code');
         $password = $request->input('password');
 
-        // if no subject error
+        // A link or code that isn't a string finds nothing: on MySQL a number would match by cast
+        if (!is_string($link) || !is_string($code)) {
+            return response()->error('Invalid password reset request!');
+        }
+
+        // The code is compared in constant time against its HMAC; wrong codes count towards a
+        // lock after three, under a row lock so parallel guesses can't share one count.
+        $verificationCode = VerificationCode::attempt(
+            VerificationCode::where('uuid', $link)
+                ->where('for', 'password_reset')
+                ->where('status', 'active')
+                ->with(['subject']),
+            $code,
+            3
+        );
+
         if (!$verificationCode || !($verificationCode->subject instanceof User)) {
             return response()->error('Invalid password reset request!');
         }
@@ -486,12 +508,16 @@ class AuthController extends Controller
      */
     public function confirmEmailChange(Request $request)
     {
-        $verificationCode = VerificationCode::where('uuid', $request->input('link'))
-            ->where('code', $request->input('code'))
-            ->where('for', 'email_change')
-            ->where('status', 'active')
-            ->with(['subject'])
-            ->first();
+        $verificationCode = VerificationCode::attempt(
+            $this->linkedVerificationCodes($request)->where('for', 'email_change'),
+            $request->input('code'),
+            VerificationCode::MAX_ATTEMPTS,
+            $outcome
+        );
+
+        if ($outcome === VerificationCode::CHECK_LOCKED) {
+            return response()->error('Too many wrong codes. Change your email address again from your account to get a new code.');
+        }
 
         if (!$verificationCode || !($verificationCode->subject instanceof User)) {
             return response()->error('Invalid email change request!');
@@ -541,13 +567,18 @@ class AuthController extends Controller
      */
     public function confirmContactVerification(Request $request)
     {
-        $verificationCode = VerificationCode::where('uuid', $request->input('link'))
-            ->where('code', $request->input('code'))
-            ->whereIn('for', ['email_verification', 'phone_verification'])
-            ->where('status', 'active')
-            ->where('meta->source', 'admin_request')
-            ->with(['subject'])
-            ->first();
+        $verificationCode = VerificationCode::attempt(
+            $this->linkedVerificationCodes($request)
+                ->whereIn('for', ['email_verification', 'phone_verification'])
+                ->where('meta->source', 'admin_request'),
+            $request->input('code'),
+            VerificationCode::MAX_ATTEMPTS,
+            $outcome
+        );
+
+        if ($outcome === VerificationCode::CHECK_LOCKED) {
+            return response()->error('Too many wrong codes. Ask your administrator to send a new verification request.');
+        }
 
         // Expired codes are excluded by the model's expiry scope
         if (!$verificationCode || !($verificationCode->subject instanceof User)) {
@@ -571,6 +602,22 @@ class AuthController extends Controller
             'channel'     => $channel,
             'verified_at' => $channel === 'phone' ? $user->phone_verified_at : $user->email_verified_at,
         ]);
+    }
+
+    /**
+     * Query for the code a request's `link` points at, live or locked: a locked code still
+     * never verifies, but the caller is told to ask for a new one. A link that isn't a string
+     * finds nothing, as on MySQL a number would match uuids by numeric cast.
+     *
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    private function linkedVerificationCodes(Request $request)
+    {
+        $link = $request->input('link');
+
+        return VerificationCode::where('uuid', is_string($link) ? $link : null)
+            ->whereIn('status', ['active', VerificationCode::STATUS_LOCKED])
+            ->with(['subject']);
     }
 
     private function getVerificationSession(Request $request): ?array
@@ -618,6 +665,12 @@ class AuthController extends Controller
     {
         $id    = $request->input('id');
         $for   = $request->input('for');
+
+        // On MySQL a number would match uuids by numeric cast instead of naming one
+        if (!is_string($id) || ($for !== null && !is_string($for))) {
+            return response()->json(['is_valid' => false, 'id' => null]);
+        }
+
         $query = VerificationCode::where('uuid', $id);
 
         if ($for) {

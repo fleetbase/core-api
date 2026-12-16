@@ -575,3 +575,62 @@ it('reports expired codes and still checks plain codes made the old way', functi
     expect($plain->check((string) $plain->code))->toBe(VerificationCode::CHECK_VALID)
         ->and($plain->check('000000'))->toBe(VerificationCode::CHECK_INVALID);
 });
+
+it('attempts a code under a row lock, refuses non strings and reports the outcome', function () {
+    verification_code_model_database();
+    config(['app.key' => 'base64:test-app-key']);
+
+    $issued = VerificationCode::issue(verification_code_subject(), 'fleetops_tracking_access');
+    $wrong  = $issued->plainCode === '111111' ? '222222' : '111111';
+    $query  = fn () => VerificationCode::query()->whereKey($issued->uuid);
+
+    // Anything but a non-blank string is refused before a query runs, and isn't counted.
+    foreach ([(int) $issued->plainCode, 0, true, null, [$issued->plainCode], '   '] as $value) {
+        expect(VerificationCode::attempt($query(), $value, 5, $outcome))->toBeNull()
+            ->and($outcome)->toBe(VerificationCode::CHECK_INVALID);
+    }
+    expect($query()->first()->getMeta('attempts'))->toBe(0);
+
+    // The builder it was given is read FOR UPDATE.
+    $locked = $query();
+    VerificationCode::attempt($locked, $wrong, 5, $outcome);
+    expect($locked->getQuery()->lock)->toBeTrue()
+        ->and($outcome)->toBe(VerificationCode::CHECK_INVALID)
+        ->and($query()->first()->getMeta('attempts'))->toBe(1);
+
+    // A query that finds nothing is an invalid code, not an error.
+    expect(VerificationCode::attempt(VerificationCode::query()->whereKey('missing'), $issued->plainCode, 5, $outcome))->toBeNull()
+        ->and($outcome)->toBe(VerificationCode::CHECK_INVALID);
+
+    // MAX_ATTEMPTS by default: the fifth wrong code locks it, and then the right one is refused.
+    foreach (range(2, VerificationCode::MAX_ATTEMPTS - 1) as $guess) {
+        VerificationCode::attempt($query(), $wrong);
+    }
+    expect(VerificationCode::attempt($query(), $wrong, VerificationCode::MAX_ATTEMPTS, $outcome))->toBeNull()
+        ->and($outcome)->toBe(VerificationCode::CHECK_LOCKED)
+        ->and(VerificationCode::attempt($query(), $issued->plainCode, VerificationCode::MAX_ATTEMPTS, $outcome))->toBeNull()
+        ->and($outcome)->toBe(VerificationCode::CHECK_LOCKED)
+        ->and($query()->first()->getMeta('attempts'))->toBe(VerificationCode::MAX_ATTEMPTS);
+
+    // The right code on a live code returns the row.
+    $fresh = VerificationCode::issue(null, 'fleetops_tracking_access');
+    expect(VerificationCode::attempt(VerificationCode::query()->whereKey($fresh->uuid), $fresh->plainCode, 5, $outcome)?->uuid)->toBe($fresh->uuid)
+        ->and($outcome)->toBe(VerificationCode::CHECK_VALID);
+});
+
+it('finds the newest live code for a subject, and a locked one only when asked', function () {
+    verification_code_model_database();
+    $subject = verification_code_subject();
+
+    Carbon::setTestNow(Carbon::parse('2026-10-06 09:00:00', 'UTC'));
+    $older = VerificationCode::generateFor($subject, 'email_verification');
+    Carbon::setTestNow(Carbon::parse('2026-10-06 09:01:00', 'UTC'));
+    $newer         = VerificationCode::generateFor($subject, 'email_verification');
+    $newer->status = VerificationCode::STATUS_LOCKED;
+    $newer->save();
+    Carbon::setTestNow();
+
+    expect(VerificationCode::activeForSubjectQuery('email_verification', $subject->uuid)->first()->uuid)->toBe($older->uuid)
+        ->and(VerificationCode::findActiveForSubject('email_verification', $subject->uuid)->uuid)->toBe($older->uuid)
+        ->and(VerificationCode::activeForSubjectQuery('email_verification', $subject->uuid, true)->first()->uuid)->toBe($newer->uuid);
+});

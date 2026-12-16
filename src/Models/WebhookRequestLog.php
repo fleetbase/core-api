@@ -3,6 +3,7 @@
 namespace Fleetbase\Models;
 
 use Fleetbase\Casts\Json;
+use Fleetbase\Support\CredentialRedactor;
 use Fleetbase\Traits\Filterable;
 use Fleetbase\Traits\HasApiModelBehavior;
 use Fleetbase\Traits\HasApiModelCache;
@@ -133,5 +134,22 @@ class WebhookRequestLog extends Model
     public function setMethodAttribute($value)
     {
         $this->attributes['method'] = strtoupper($value);
+    }
+
+    /**
+     * The log as the console shows it: the API key copied into its meta and any credential
+     * in the headers or response is replaced, also for rows stored before this.
+     */
+    public function toArray()
+    {
+        $array = parent::toArray();
+        if (array_key_exists('meta', $array)) {
+            $array['meta'] = CredentialRedactor::fields($array['meta']);
+        }
+        if (array_key_exists('headers', $array)) {
+            $array['headers'] = CredentialRedactor::headers($array['headers']);
+        }
+
+        return $array;
     }
 }

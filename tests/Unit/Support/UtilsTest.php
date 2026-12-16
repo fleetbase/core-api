@@ -4,6 +4,7 @@ use Fleetbase\Expansions\Str as StrExpansion;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\File;
 use Fleetbase\Models\User;
+use Fleetbase\Support\SafeRemoteFetch;
 use Fleetbase\Support\Utils;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Capsule\Manager as Capsule;
@@ -17,6 +18,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str as SupportStr;
 
@@ -229,43 +231,6 @@ class UtilsConvertDbDatabaseFake
                 return [];
             }
         };
-    }
-}
-
-class UtilsHttpStreamFake
-{
-    public static array $responses = [];
-    private string $content        = '';
-    private int $position          = 0;
-
-    public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
-    {
-        if (!array_key_exists($path, self::$responses)) {
-            return false;
-        }
-
-        $this->content  = self::$responses[$path];
-        $this->position = 0;
-
-        return true;
-    }
-
-    public function stream_read(int $count): string
-    {
-        $chunk          = substr($this->content, $this->position, $count);
-        $this->position += strlen($chunk);
-
-        return $chunk;
-    }
-
-    public function stream_eof(): bool
-    {
-        return $this->position >= strlen($this->content);
-    }
-
-    public function stream_stat(): array
-    {
-        return [];
     }
 }
 
@@ -902,6 +867,7 @@ test('utils converts storefront urls into stored file records with owner metadat
         ],
         'filesystems.disks.s3.bucket'  => 'storefront-assets',
         'activitylog.enabled'          => false,
+        'fleetbase.file_resolver'      => [],
     ]);
 
     $filesystem = new FilesystemManager(app());
@@ -925,27 +891,41 @@ test('utils converts storefront urls into stored file records with owner metadat
 
     $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lvS1WQAAAABJRU5ErkJggg==');
 
-    stream_wrapper_unregister('http');
-    stream_wrapper_register('http', UtilsHttpStreamFake::class);
-    UtilsHttpStreamFake::$responses = [
-        'http://images.example.test/catalog/Logo%20Mark' => $png,
-        'http://images.example.test/catalog/empty.png'   => '',
-    ];
+    // No real network: DNS and HTTP are both faked, on a fresh HTTP factory.
+    app()->instance(Illuminate\Http\Client\Factory::class, new Illuminate\Http\Client\Factory());
+    Facade::clearResolvedInstance(Illuminate\Http\Client\Factory::class);
+    SafeRemoteFetch::resolveUsing(fn (string $host) => [
+        'images.example.test'   => ['93.184.216.34'],
+        'internal.example.test' => ['10.0.0.5'],
+    ][$host] ?? []);
+    Log::swap(new class {
+        public function warning(string $message, array $context = []): void
+        {
+        }
+    });
+    Http::fake([
+        'http://images.example.test/catalog/Logo%20Mark' => Http::response($png, 200, ['Content-Type' => 'image/png']),
+        'http://images.example.test/catalog/empty.png'   => Http::response('', 200, ['Content-Type' => 'image/png']),
+        'http://images.example.test/catalog/page.png'    => Http::response('<html></html>', 200, ['Content-Type' => 'text/html']),
+        'http://images.example.test/missing.png'         => Http::response('', 404),
+        'http://images.example.test/down.png'            => fn () => throw new Illuminate\Http\Client\ConnectionException('Connection timed out'),
+        '*'                                              => Http::response($png, 200, ['Content-Type' => 'image/png']),
+    ]);
 
     try {
-        $file = Utils::urlToStorefrontFile('http://images.example.test/catalog/Logo%20Mark', 'Hero Image', $owner);
-
-        set_error_handler(function (int $severity, string $message, string $file, int $line): bool {
-            throw new ErrorException($message, 0, $severity, $file, $line);
-        });
+        $file        = Utils::urlToStorefrontFile('http://images.example.test/catalog/Logo%20Mark', 'Hero Image', $owner);
         $missingFile = Utils::urlToStorefrontFile('http://images.example.test/missing.png', 'Hero Image', $owner);
-        restore_error_handler();
 
         expect(Utils::urlToStorefrontFile(null, 'Hero Image', $owner))->toBeNull()
             ->and(Utils::urlToStorefrontFile('', 'Hero Image', $owner))->toBeNull()
             ->and(Utils::urlToStorefrontFile('ftp://images.example.test/logo.png', 'Hero Image', $owner))->toBeNull()
             ->and($missingFile)->toBeNull()
             ->and(Utils::urlToStorefrontFile('http://images.example.test/catalog/empty.png', 'Hero Image', $owner))->toBeNull()
+            ->and(Utils::urlToStorefrontFile('http://images.example.test/catalog/page.png', 'Hero Image', $owner))->toBeNull()
+            ->and(Utils::urlToStorefrontFile('http://internal.example.test/logo.png', 'Hero Image', $owner))->toBeNull()
+            ->and(Utils::urlToStorefrontFile('http://169.254.169.254/latest/meta-data/', 'Hero Image', $owner))->toBeNull()
+            // a download that fails on the way is logged and skipped, not thrown
+            ->and(Utils::urlToStorefrontFile('http://images.example.test/down.png', 'Hero Image', $owner))->toBeNull()
             ->and($file)->toBeInstanceOf(File::class)
             ->and($file->company_uuid)->toBe('company-owner')
             ->and($file->uploader_uuid)->toBe('user-owner')
@@ -953,16 +933,20 @@ test('utils converts storefront urls into stored file records with owner metadat
             ->and($file->subject_type)->toBe(Company::class)
             ->and($file->bucket)->toBe('storefront-assets')
             ->and($file->type)->toBe('hero_image')
-            ->and($file->original_filename)->toBe('Logo Mark.jpg')
-            ->and($file->content_type)->toBe('image/jpeg')
+            ->and($file->original_filename)->toBe('Logo Mark.png')
+            ->and($file->content_type)->toBe('image/png')
             ->and($file->file_size)->toBe(Utils::getBase64ImageSize($png))
-            ->and($file->path)->toBe('uploads/storefront/user-owner/hero-image/Logo Mark.jpg')
+            ->and($file->path)->toBe('uploads/storefront/user-owner/hero-image/Logo Mark.png')
             ->and(Storage::disk('s3')->exists($file->path))->toBeTrue()
             ->and(Storage::disk('s3')->get($file->path))->toBe($png);
+
+        // the private and metadata hosts were refused before any request was made
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'internal.example.test') || str_contains($request->url(), '169.254.169.254'));
     } finally {
-        restore_error_handler();
-        UtilsHttpStreamFake::$responses = [];
-        stream_wrapper_restore('http');
+        SafeRemoteFetch::resolveUsing(null);
+        app()->instance(Illuminate\Http\Client\Factory::class, new Illuminate\Http\Client\Factory());
+        Facade::clearResolvedInstance(Illuminate\Http\Client\Factory::class);
+        Facade::clearResolvedInstance('log');
         Utils::deleteDirectory($root);
     }
 });
