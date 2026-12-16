@@ -412,7 +412,12 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                         $router->get('versions', $controller('versions'));
                                     }
                                 );
-                                $router->fleetbaseRoutes('webhook-request-logs');
+                                $router->fleetbaseRoutes(
+                                    'webhook-request-logs',
+                                    function ($router, $controller) {
+                                        $router->post('{id}/resend', $controller('resend'));
+                                    }
+                                );
                                 $router->fleetbaseRoutes('companies', null, [], function ($router, $controller) {
                                     $router->get('two-fa', $controller('getTwoFactorSettings'));
                                     $router->post('two-fa', $controller('saveTwoFactorSettings'));
