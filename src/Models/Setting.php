@@ -3,6 +3,7 @@
 namespace Fleetbase\Models;
 
 use Fleetbase\Casts\Json;
+use Fleetbase\Support\EnvironmentMapper;
 use Fleetbase\Support\Utils;
 use Fleetbase\Traits\Filterable;
 use Fleetbase\Traits\HasApiModelBehavior;
@@ -29,6 +30,13 @@ class Setting extends EloquentModel
     {
         return $this->connection ?: config('fleetbase.connection.db', 'mysql');
     }
+
+    /**
+     * Connections whose settings table has been found, remembered per process.
+     *
+     * @var array<string, bool>
+     */
+    protected static array $settingsTableExists = [];
 
     /**
      * No timestamp columns.
@@ -104,12 +112,25 @@ class Setting extends EloquentModel
         // Using saved event to cover both creating and updating scenarios
         static::saved(function ($setting) {
             static::forgetCachedSetting($setting->key);
+            EnvironmentMapper::bumpSettingsVersion($setting->getConnectionName());
         });
 
         // Handle the setting deletion scenario
         static::deleted(function ($setting) {
             static::forgetCachedSetting($setting->key);
+            EnvironmentMapper::bumpSettingsVersion($setting->getConnectionName());
         });
+    }
+
+    /**
+     * Settings queries use a builder that also retires the cached settings config
+     * (EnvironmentMapper) after bulk writes, which fire no model events.
+     *
+     * @param \Illuminate\Database\Query\Builder $query
+     */
+    public function newEloquentBuilder($query): SettingBuilder
+    {
+        return new SettingBuilder($query);
     }
 
     /**
@@ -466,11 +487,18 @@ class Setting extends EloquentModel
     {
         try {
             // Try to make a simple DB call
-            DB::connection()->getPdo();
+            $connection = DB::connection();
+            $connection->getPdo();
 
-            // Check if the settings table exists
-            if (!Schema::hasTable('settings')) {
-                return false;
+            // Check if the settings table exists. This runs on every request (the
+            // settings config merge), so a table once found is remembered for the
+            // worker's lifetime; a missing one (an install in progress) is checked again.
+            $name = $connection->getName();
+            if (!isset(static::$settingsTableExists[$name])) {
+                if (!Schema::hasTable('settings')) {
+                    return false;
+                }
+                static::$settingsTableExists[$name] = true;
             }
         } catch (\Throwable $e) {
             // Connection failed, or other error occurred. Don't leave the failed

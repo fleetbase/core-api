@@ -3,6 +3,9 @@
 namespace Fleetbase\Support;
 
 use Fleetbase\Models\Setting;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 /**
@@ -15,6 +18,21 @@ use Illuminate\Support\Str;
  */
 class EnvironmentMapper
 {
+    /**
+     * Cache key holding the settings rows the config merge reads, with the version they were read at.
+     */
+    public const SETTINGS_CACHE_KEY = 'fleetbase:settings_config';
+
+    /**
+     * Cache key holding the settings version, advanced by every write to the settings table.
+     */
+    public const SETTINGS_VERSION_KEY = 'fleetbase:settings_config_version';
+
+    /**
+     * How long the cached settings rows are kept; writes retire them sooner by version.
+     */
+    public const SETTINGS_CACHE_TTL = 300;
+
     /**
      * @var array
      *
@@ -215,10 +233,8 @@ class EnvironmentMapper
         // Unique list of keys to fetch
         $fetchKeys = array_unique(array_merge($envDbKeys, $settingDbKeys));
 
-        // Fetch all values in one query
-        $dbSettings = Setting::whereIn('key', $fetchKeys)
-            ->pluck('value', 'key')
-            ->all();
+        // Fetch all values in one query, or from the cache while no setting has changed
+        $dbSettings = static::fetchSettings($fetchKeys);
 
         // Apply environment variables
         static::setEnvironmentVariablesOptimized($dbSettings);
@@ -253,6 +269,73 @@ class EnvironmentMapper
 
         // Ensure default mail 'from' fallback
         static::setDefaultMailFrom();
+    }
+
+    /**
+     * Read the settings rows the merge needs, cached until a setting is written.
+     *
+     * Runs on every request (a global middleware, and Octane resets config per
+     * request), so the rows are cached together with the settings version they
+     * were read at, and both are read in one round trip. A write advances the
+     * version after it commits (bumpSettingsVersion()), so an entry read before
+     * the write carries the old version and is read again; an entry stored by a
+     * read racing the write is stored under the old version and is never used.
+     * The key list is part of the entry, so code that registers more settings
+     * never reads an entry built for a different list. Any cache failure falls
+     * back to the query.
+     *
+     * @param string[] $fetchKeys
+     *
+     * @return array<string, mixed>
+     */
+    protected static function fetchSettings(array $fetchKeys): array
+    {
+        $query    = fn () => Setting::whereIn('key', $fetchKeys)->pluck('value', 'key')->all();
+        $keysHash = md5(implode(',', $fetchKeys));
+
+        try {
+            $cached  = Cache::many([static::SETTINGS_VERSION_KEY, static::SETTINGS_CACHE_KEY]);
+            $version = (int) ($cached[static::SETTINGS_VERSION_KEY] ?? 0);
+            $entry   = $cached[static::SETTINGS_CACHE_KEY] ?? null;
+
+            if (is_array($entry) && ($entry['version'] ?? null) === $version && ($entry['keys'] ?? null) === $keysHash && is_array($entry['settings'] ?? null)) {
+                return $entry['settings'];
+            }
+
+            $settings = $query();
+            Cache::put(static::SETTINGS_CACHE_KEY, ['version' => $version, 'keys' => $keysHash, 'settings' => $settings], static::SETTINGS_CACHE_TTL);
+
+            return $settings;
+        } catch (\Throwable $e) {
+            return $query();
+        }
+    }
+
+    /**
+     * Retire the cached settings rows once the current write commits.
+     *
+     * Called for every write to the settings table (model events and bulk
+     * query writes, see Setting). A cache outage never fails the write; the
+     * cached rows then expire within SETTINGS_CACHE_TTL.
+     */
+    public static function bumpSettingsVersion(?string $connection = null): void
+    {
+        $bump = function () {
+            try {
+                if (Cache::increment(static::SETTINGS_VERSION_KEY) === false) {
+                    Cache::add(static::SETTINGS_VERSION_KEY, 1) || Cache::increment(static::SETTINGS_VERSION_KEY);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Failed to advance the settings config version', ['error' => $e->getMessage()]);
+            }
+        };
+
+        try {
+            // Runs at once outside a transaction
+            DB::connection($connection)->afterCommit($bump);
+        } catch (\Throwable $e) {
+            $bump();
+        }
     }
 
     /**
