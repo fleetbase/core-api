@@ -277,6 +277,9 @@ class SocketAuthFixtures
             ['uuid' => 'user-a1', 'public_id' => 'user_a1', 'company_uuid' => 'company-a', 'type' => 'user'],
             ['uuid' => 'user-a2', 'public_id' => 'user_a2', 'company_uuid' => 'company-a', 'type' => 'user'],
             ['uuid' => 'user-b1', 'public_id' => 'user_b1', 'company_uuid' => 'company-b', 'type' => 'user'],
+            // Managed accounts: no resolver in core claims them, so they get no company-wide token.
+            ['uuid' => 'customer-a1', 'public_id' => 'user_customer_a1', 'company_uuid' => 'company-a', 'type' => 'customer'],
+            ['uuid' => 'driver-user-a1', 'public_id' => 'user_driver_a1', 'company_uuid' => 'company-a', 'type' => 'driver'],
         ]);
         // user-a2 has no company_users row: membership then falls back to users.company_uuid.
         $live->table('company_users')->insert([
@@ -290,6 +293,8 @@ class SocketAuthFixtures
         $live->table('personal_access_tokens')->insert([
             ['id' => 1, 'tokenable_type' => User::class, 'tokenable_id' => 'user-a1', 'name' => 'navigator', 'token' => hash('sha256', 'plain-token-a1'), 'abilities' => '["*"]'],
             ['id' => 2, 'tokenable_type' => User::class, 'tokenable_id' => 'user-b1', 'name' => 'navigator', 'token' => hash('sha256', 'plain-token-b1'), 'abilities' => '["*"]'],
+            ['id' => 3, 'tokenable_type' => User::class, 'tokenable_id' => 'customer-a1', 'name' => 'portal', 'token' => hash('sha256', 'plain-token-customer-a1'), 'abilities' => '["*"]'],
+            ['id' => 4, 'tokenable_type' => User::class, 'tokenable_id' => 'driver-user-a1', 'name' => 'navigator', 'token' => hash('sha256', 'plain-token-driver-a1'), 'abilities' => '["*"]'],
         ]);
         $live->table('chat_channels')->insert([
             ['uuid' => 'chat-a', 'public_id' => 'chat_aaa', 'company_uuid' => 'company-a'],

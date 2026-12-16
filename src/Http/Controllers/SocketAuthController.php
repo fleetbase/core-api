@@ -27,6 +27,10 @@ class SocketAuthController extends Controller
 {
     /**
      * POST int/v1/socket/token: a user token for the signed-in console session.
+     *
+     * Only staff accounts get the company-wide user principal. A driver, customer or contact
+     * session (a customer portal, for one) gets the narrow principal a registered resolver
+     * claims for it, or no token at all.
      */
     public function token(Request $request)
     {
@@ -40,7 +44,13 @@ class SocketAuthController extends Controller
             return response()->json(['error' => 'Unauthenticated.'], 401);
         }
 
-        $principal = SocketPrincipal::forUser($user);
+        $principal = $user->canAccessConsole()
+            ? SocketPrincipal::forUser($user)
+            : app(SocketChannelRegistry::class)->resolvePrincipal($request, $user);
+
+        if ($principal === null) {
+            return static::noPrincipal();
+        }
 
         // The console's sandbox toggle reads and writes the sandbox database.
         if (Utils::isTrue($request->header('Access-Console-Sandbox'))) {
@@ -52,7 +62,9 @@ class SocketAuthController extends Controller
 
     /**
      * POST v1/socket/token: an api token for an API credential; for a Sanctum user token,
-     * the principal a registered resolver claims (a driver, for FleetOps) or else a user token.
+     * the principal a registered resolver claims (a driver or customer, for FleetOps), else a
+     * company-wide user token for a staff account. A driver, customer or contact account that
+     * no resolver claims gets no token: it must never read the whole company.
      */
     public function apiToken(Request $request)
     {
@@ -65,7 +77,12 @@ class SocketAuthController extends Controller
 
         if ($personalAccessToken !== null && $personalAccessToken->tokenable instanceof User) {
             $user      = $personalAccessToken->tokenable;
-            $principal = app(SocketChannelRegistry::class)->resolvePrincipal($request, $user) ?? SocketPrincipal::forUser($user, $user->company_uuid);
+            $principal = app(SocketChannelRegistry::class)->resolvePrincipal($request, $user)
+                ?? ($user->canAccessConsole() ? SocketPrincipal::forUser($user, $user->company_uuid) : null);
+
+            if ($principal === null) {
+                return static::noPrincipal();
+            }
 
             return response()->json(SocketToken::issue($principal));
         }
@@ -115,6 +132,18 @@ class SocketAuthController extends Controller
             'origins'    => $settings['origins'],
             'updated_at' => SocketSettings::updatedAt(),
         ]);
+    }
+
+    /**
+     * A signed-in account that no rule gives realtime access: say so plainly, so an app can
+     * stop asking and keep working without live updates.
+     */
+    protected static function noPrincipal()
+    {
+        return response()->json([
+            'error' => 'This account cannot receive live updates: only staff accounts, and drivers and customers of this organization, can get a socket token.',
+            'code'  => 'socket_principal_unavailable',
+        ], 403);
     }
 
     protected static function disabled()

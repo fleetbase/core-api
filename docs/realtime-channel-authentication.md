@@ -7,6 +7,10 @@ The switch is separate from the key so a deployment can provision the key ahead 
 2. Set `SOCKETCLUSTER_AUTH_ENABLED=true` on the API, queue and scheduler, and run the socket server with `SOCKETCLUSTER_AUTH_MODE=log`.
 3. Check the socket server's deny log, then switch it to `enforce`.
 
+Switching auth on without choosing a mode (in the console, or `SOCKETCLUSTER_AUTH_ENABLED=true` with no `SOCKETCLUSTER_AUTH_MODE`) runs the socket server in `enforce`. Set the mode to `log` explicitly for step 2.
+
+Once the API is switched on it publishes only through the socket server's internal listener (`SOCKETCLUSTER_PUBLISH_URL`), so the socket server must be the Fleetbase socket server image, reachable on that address, before you switch on.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `SOCKETCLUSTER_AUTH_ENABLED` | `false` | Turns authenticated realtime channels on. Has no effect without `SOCKETCLUSTER_AUTH_KEY`. |
@@ -15,7 +19,18 @@ The switch is separate from the key so a deployment can provision the key ahead 
 | `SOCKETCLUSTER_TOKEN_TTL` | `900` | Lifetime in seconds of user, API, driver, customer and checkout tokens. |
 | `SOCKETCLUSTER_ORIGIN` | unset | `Origin` header the websocket publisher sends on its handshake. Set it to an origin the socket server allows (e.g. the console URL) when `SOCKETCLUSTER_OPTIONS` restricts `origins`; without it the handshake is refused as `Invalid origin: *`. Not used by the signed HTTP publish. |
 
-Clients fetch a token before connecting: `POST int/v1/socket/token` (console session), `POST v1/socket/token` (API credential or Sanctum user token). The socket server asks `POST int/v1/socket/authorize`, signed with its own derived key, whether a token may subscribe to a channel.
+Clients fetch a token before connecting: `POST int/v1/socket/token` (console session), `POST v1/socket/token` (API credential or Sanctum user token).
+
+What each credential gets:
+
+| Credential | Token |
+|---|---|
+| Organization API key (`flb_live_…`, `flb_test_…`) | `api`: the key's organization, in the key's environment. |
+| Console session or personal token of a staff account | `user`: the account's organization. Chats only where the user takes part. |
+| Personal token or session of a driver, customer or contact account | The narrow principal an extension's resolver claims (Fleet-Ops: `driver`, `customer`). When none claims it, the route answers `403` with `code: socket_principal_unavailable` and no token. |
+| Platform token (`flb_platform_…`) | None. It only opens the sign-in routes. |
+
+The socket server asks `POST int/v1/socket/authorize`, signed with its own derived key, whether a token may subscribe to a channel.
 
 A channel is authorized by the resolver registered for its prefix (the part before the first `.`); unknown prefixes are denied. Extensions register theirs from their service provider:
 
