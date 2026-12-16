@@ -121,6 +121,11 @@ namespace {
         {
             return $this->databaseName;
         }
+
+        public function getName(): string
+        {
+            return 'mysql';
+        }
     }
 
     class MiddlewareContractsDbFake
@@ -132,6 +137,10 @@ namespace {
         public function connection(): MiddlewareContractsDbConnectionFake
         {
             return $this->connection;
+        }
+
+        public function purge(): void
+        {
         }
     }
 

@@ -376,8 +376,30 @@ it('exposes JSON value helpers and database connection checks', function () {
 
     app('db')->connection('mysql')->getSchemaBuilder()->drop('settings');
 
+    // A table once found is remembered for the worker's lifetime (the check runs on every request).
+    expect(Setting::hasConnection())->toBeTrue();
+
+    // A fresh worker checks again and finds it missing.
+    reset_setting_table_check();
+
     expect(Setting::hasConnection())->toBeFalse()
         ->and(Setting::doesntHaveConnection())->toBeTrue();
+});
+
+it('checks for a missing settings table again on every call until it exists', function () {
+    setting_model_database();
+    app('db')->connection('mysql')->getSchemaBuilder()->drop('settings');
+
+    expect(Setting::hasConnection())->toBeFalse();
+
+    // An install creates the table while the worker runs.
+    app('db')->connection('mysql')->getSchemaBuilder()->create('settings', function ($table) {
+        $table->increments('id');
+        $table->string('key');
+        $table->text('value')->nullable();
+    });
+
+    expect(Setting::hasConnection())->toBeTrue();
 });
 
 it('treats database connection exceptions as an unavailable settings connection', function () {

@@ -2313,6 +2313,8 @@ function user_controller_grant_permission(Capsule $capsule, string $companyUserU
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+        // A raw insert fires no model events; retire the worker's permissions copy as a Permission write would
+        Fleetbase\Support\PermissionIndex::flush();
     }
 
     $capsule->getConnection('mysql')->table('model_has_permissions')->insert([
