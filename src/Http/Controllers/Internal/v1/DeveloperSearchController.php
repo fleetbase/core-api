@@ -125,7 +125,7 @@ class DeveloperSearchController extends Controller
                 'description' => $webhook->description ?: trim(implode(' ', array_filter([$webhook->mode, $webhook->status, $webhook->version]))),
                 'icon'        => 'globe-asia',
                 'type'        => 'Webhook',
-                'route'       => 'console.developers.webhooks.view',
+                'route'       => 'console.developers.webhooks.index.view',
                 'models'      => [$webhook->uuid],
                 'breadcrumb'  => 'Developers > Webhooks',
             ]);
@@ -147,7 +147,7 @@ class DeveloperSearchController extends Controller
                 'description' => trim(implode(' ', array_filter([$log->method, $log->path ? '/' . $log->path : null, $log->status_code, $log->reason_phrase]))),
                 'icon'        => 'file-lines',
                 'type'        => 'Request Log',
-                'route'       => 'console.developers.logs.view',
+                'route'       => 'console.developers.logs.index.view',
                 'models'      => [$log->public_id],
                 'breadcrumb'  => 'Developers > Logs',
             ]);
@@ -166,7 +166,7 @@ class DeveloperSearchController extends Controller
                 'description' => $event->description ?: trim(implode(' ', array_filter([$event->source, $event->method]))),
                 'icon'        => 'calendar-day',
                 'type'        => 'Event',
-                'route'       => 'console.developers.events.view',
+                'route'       => 'console.developers.events.index.view',
                 'models'      => [$event->public_id],
                 'breadcrumb'  => 'Developers > Events',
             ]);
