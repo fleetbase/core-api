@@ -286,8 +286,13 @@ class ComputedColumnValidatorTest extends TestCase
     /** @test */
     public function itRejectsCharactersThatAreNotPartOfAnExpression()
     {
-        foreach (['amount; 1', 'amount # 1', '`amount`', '@x', 'amount || 1', "CONCAT(name, 'open)"] as $expression) {
+        foreach (['amount; 1', 'amount # 1', '`amount`', '@x', 'amount || 1', 'amount && 1', "CONCAT(name, 'open)"] as $expression) {
             $this->assertFalse($this->validator->validate($expression, 'test_table')['valid'], $expression);
         }
+
+        // The statement separator and the || and && operators are refused by character
+        $this->assertSame(["Character '|' is not allowed outside quoted text."], $this->validator->validate('amount || 1', 'test_table')['errors']);
+        $this->assertSame(["Character '&' is not allowed outside quoted text."], $this->validator->validate('amount && 1', 'test_table')['errors']);
+        $this->assertSame(["Character ';' is not allowed outside quoted text."], $this->validator->validate('amount; 1', 'test_table')['errors']);
     }
 }

@@ -185,10 +185,8 @@ class File extends Model
             throw new \InvalidArgumentException('The upload "path" must be relative, e.g. "uploads/documents", and must not start with "/".');
         }
 
+        // Not empty after this: a value made only of slashes was refused as absolute above
         $path = rtrim($path, '/');
-        if ($path === '') {
-            return $default;
-        }
 
         foreach (explode('/', $path) as $segment) {
             if ($segment === '' || $segment === '.' || $segment === '..') {

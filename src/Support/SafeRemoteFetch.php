@@ -227,9 +227,12 @@ class SafeRemoteFetch
 
         $host = rtrim(strtolower((string) ($parts['host'] ?? '')), '.');
         $bare = trim($host, '[]');
+        // Unreachable guard: FILTER_VALIDATE_URL above already refuses an http(s) URL without a host.
+        // @codeCoverageIgnoreStart
         if ($bare === '') {
             throw RemoteFetchException::refused('The URL has no host.');
         }
+        // @codeCoverageIgnoreEnd
 
         $port = isset($parts['port']) ? (int) $parts['port'] : ($scheme === 'https' ? 443 : 80);
         if (!in_array($port, $this->allowedPorts, true)) {
@@ -288,9 +291,12 @@ class SafeRemoteFetch
      */
     protected function requestOptions(array $target, bool &$exceeded): array
     {
+        // Defensive: only a PHP build without the cURL extension gets here.
+        // @codeCoverageIgnoreStart
         if (!defined('CURLOPT_RESOLVE') || !defined('CURLOPT_XFERINFOFUNCTION')) {
             throw RemoteFetchException::refused('The PHP cURL extension is required to download files from URLs safely.');
         }
+        // @codeCoverageIgnoreEnd
 
         $maxBytes = $this->maxBytes;
         $curl     = [
@@ -328,6 +334,8 @@ class SafeRemoteFetch
         if (static::$resolver) {
             $addresses = (array) call_user_func(static::$resolver, $host);
         } else {
+            // A live DNS lookup; tests set a resolver and never touch the network.
+            // @codeCoverageIgnoreStart
             $addresses = [];
             $records   = @dns_get_record($host, DNS_A + DNS_AAAA);
 
@@ -338,6 +346,7 @@ class SafeRemoteFetch
             if (!array_filter($addresses)) {
                 $addresses = @gethostbynamel($host) ?: [];
             }
+            // @codeCoverageIgnoreEnd
         }
 
         $addresses = array_values(array_unique(array_filter(array_map('strval', $addresses))));

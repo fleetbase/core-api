@@ -106,12 +106,8 @@ class NetworkAddress
             return false;
         }
 
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            return static::isBlockedIpv6($ip);
-        }
-
-        // Not an IP address at all.
-        return true;
+        // A valid address that is not IPv4 is IPv6; non-addresses were refused above.
+        return static::isBlockedIpv6($ip);
     }
 
     protected static function isBlockedIpv6(string $ip): bool

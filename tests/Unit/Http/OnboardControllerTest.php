@@ -529,6 +529,10 @@ test('onboard controller validates verification resend session identity before c
         'session' => base64_encode('11111111-1111-4111-8111-111111111111'),
         'phone'   => '+15555550999',
     ]));
+    $smsMissing = onboard_controller()->sendVerificationSms(onboard_request([
+        'session' => base64_encode('99999999-9999-4999-8999-999999999999'),
+        'phone'   => '+15555550999',
+    ]));
 
     expect($emailMismatch->getStatusCode())->toBe(400)
         ->and($emailMismatch->getData(true))->toBe(['errors' => ['Email address provided does not match for this verification session.']])
@@ -536,6 +540,8 @@ test('onboard controller validates verification resend session identity before c
         ->and($emailMissing->getData(true))->toBe(['errors' => ['No user found with provided email address.']])
         ->and($smsMismatch->getStatusCode())->toBe(400)
         ->and($smsMismatch->getData(true))->toBe(['errors' => ['Phone number provided does not match for this verification session.']])
+        ->and($smsMissing->getStatusCode())->toBe(400)
+        ->and($smsMissing->getData(true))->toBe(['errors' => ['This verification session has expired. Sign in again to get a new one.']])
         ->and($capsule->getConnection('mysql')->table('verification_codes')->count())->toBe(0);
 });
 

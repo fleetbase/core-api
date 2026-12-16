@@ -111,6 +111,23 @@ test('network address blocks local and cloud internal hostnames', function () {
         ->and(NetworkAddress::isBlockedHostname('cdn.example.com'))->toBeFalse();
 });
 
+test('network address ipv6 checks fail closed on input they cannot read', function () {
+    $isBlockedIpv6 = new ReflectionMethod(NetworkAddress::class, 'isBlockedIpv6');
+    $packedInCidr  = new ReflectionMethod(NetworkAddress::class, 'packedInCidr');
+
+    // isBlockedIp() only hands these a valid IPv6 address past PHP's own range checks, so
+    // the guards are reached directly: what can't be read is blocked, and :: and ::1 are
+    // blocked before the IPv4-compatible ::/96 range could read them as 0.0.0.0 or 0.0.0.1
+    expect($isBlockedIpv6->invoke(null, 'not-an-address'))->toBeTrue()
+        ->and($isBlockedIpv6->invoke(null, '93.184.216.34'))->toBeTrue()
+        ->and($isBlockedIpv6->invoke(null, '::'))->toBeTrue()
+        ->and($isBlockedIpv6->invoke(null, '::1'))->toBeTrue()
+        ->and($isBlockedIpv6->invoke(null, '2606:2800:220:1:248:1893:25c8:1946'))->toBeFalse()
+        // A range of the other address family, or one that can't be read, never matches
+        ->and($packedInCidr->invoke(null, inet_pton('::1'), '127.0.0.0/8'))->toBeFalse()
+        ->and($packedInCidr->invoke(null, inet_pton('::1'), 'not-a-range/8'))->toBeFalse();
+});
+
 test('safe remote fetch pins the connection to the vetted address', function () {
     $sent = safe_fetch_fake([
         'cdn.example.com' => ['93.184.216.34'],
@@ -188,6 +205,10 @@ test('safe remote fetch refuses unsafe url shapes before any request', function 
     'trailing dot'      => ['http://localhost./x.png', 'The host localhost is a local or internal name and cannot be downloaded from.'],
     'metadata name'     => ['http://metadata.google.internal/', 'The host metadata.google.internal is a local or internal name and cannot be downloaded from.'],
     'mapped literal'    => ['http://[::ffff:169.254.169.254]/', 'The host ::ffff:169.254.169.254 resolves to ::ffff:169.254.169.254, which is a private, local or reserved address.'],
+    'no host'           => ['http:///x.png', 'The URL is not a valid absolute URL.'],
+    'relative'          => ['/x.png', 'The URL is not a valid absolute URL.'],
+    // PHP's URL check allows a hyphen at the end of the last label when a trailing dot follows
+    'trailing hyphen'   => ['http://cdn-./x.png', 'The host cdn- is not a valid hostname.'],
 ]);
 
 test('safe remote fetch re-validates every redirect and caps the chain', function () {
@@ -299,4 +320,39 @@ test('safe remote fetch only returns real images with types taken from the bytes
         ->toBe('The URL did not return an image (Content-Type: application/json).')
         ->and($image->contentType)->toBe('image/png')
         ->and($image->extension)->toBe('png');
+});
+
+test('safe remote fetch refuses a declared size past the cap without reading the body', function () {
+    safe_fetch_fake(['cdn.example.com' => ['93.184.216.34']], [
+        'https://cdn.example.com/declared' => Http::response(safe_fetch_png(), 200, ['Content-Type' => 'image/png', 'Content-Length' => '5000']),
+    ]);
+
+    expect(safe_fetch_refusal(fn () => (new SafeRemoteFetch(maxBytes: 100))->fetch('https://cdn.example.com/declared')))
+        ->toBe('The file is larger than the 100 byte limit.');
+});
+
+test('safe remote fetch reports a transfer curl aborted at the size cap as too large', function () {
+    safe_fetch_fake(['cdn.example.com' => ['93.184.216.34']]);
+
+    // What cURL does when the progress callback returns non-zero: the transfer fails
+    Http::fake(function ($request, $options) {
+        if ($request->url() === 'https://cdn.example.com/huge.png') {
+            $options['curl'][CURLOPT_XFERINFOFUNCTION](null, 0, 5000, 0, 0);
+        }
+
+        throw new Illuminate\Http\Client\ConnectionException('cURL error 42: Callback aborted');
+    });
+
+    $fetch = new SafeRemoteFetch(maxBytes: 100);
+
+    // Any other failed transfer is passed on as it is
+    try {
+        $fetch->fetch('https://cdn.example.com/down.png');
+        $other = null;
+    } catch (Illuminate\Http\Client\ConnectionException $e) {
+        $other = $e->getMessage();
+    }
+
+    expect(safe_fetch_refusal(fn () => $fetch->fetch('https://cdn.example.com/huge.png')))->toBe('The file is larger than the 100 byte limit.')
+        ->and($other)->toBe('cURL error 42: Callback aborted');
 });

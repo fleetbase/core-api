@@ -2694,10 +2694,35 @@ test('user controller invites need the user-creation permission and give only ro
         ->and($promotion->getData(true)['errors'][0])->toContain('"iam *"')
         ->and(user_controller_user('driver-1')->type)->toBe('driver');
 
+    // Keeping a role the member already holds is not a grant, so their other details can still be edited
+    $db->table('model_has_roles')->insert(['role_id' => 'IAM Administrator', 'model_type' => Fleetbase\Models\CompanyUser::class, 'model_uuid' => 'pivot-member-1']);
+    $keepsRole = user_controller_without_request_validation()->updateRecord(user_controller_request('PATCH', [
+        'user' => ['name' => 'Member Renamed', 'role' => 'IAM Administrator'],
+    ], user_controller_user('owner-1'), 'updateRecord'), 'member-1');
+
+    expect($keepsRole)->toBeArray()
+        ->and(user_controller_user('member-1')->name)->toBe('Member Renamed');
+
     // A role whose permissions the inviter all holds can be given
     $db->table('model_has_permissions')->insert(['permission_id' => 'perm-iam-all-role', 'model_type' => Fleetbase\Models\CompanyUser::class, 'model_uuid' => 'pivot-owner-1']);
     $held = $invite(['email' => 'helper@example.test', 'name' => 'Helper', 'role_uuid' => 'IAM Administrator']);
 
     expect($held->getStatusCode())->toBe(200)
         ->and(User::where('email', 'helper@example.test')->exists())->toBeTrue();
+});
+
+test('user controller counts a role it cannot look up on the edited user as not held', function () {
+    user_controller_database();
+
+    $subject = new class extends User {
+        public function loadAuthorizationRelationship(): void
+        {
+            throw new RuntimeException('roles unavailable');
+        }
+    };
+    $role     = new Role();
+    $role->id = 'IAM Administrator';
+
+    // Not held means the grant check runs, so a lookup failure can never skip it
+    expect((new ReflectionMethod(UserController::class, 'subjectHasRole'))->invoke(user_controller(), $subject, $role))->toBeFalse();
 });

@@ -244,12 +244,6 @@ class ComputedColumnValidator
             $errors = array_merge($errors, $functionCheck['errors']);
         }
 
-        // Validate operators
-        $operatorCheck = $this->validateOperators($expression);
-        if (!$operatorCheck['valid']) {
-            $errors = array_merge($errors, $operatorCheck['errors']);
-        }
-
         // Validate column references
         $columnCheck = $this->validateColumnReferences($expression, $tableName, $computedColumns);
         if (!$columnCheck['valid']) {
@@ -342,31 +336,6 @@ class ComputedColumnValidator
                 if (!in_array($upperFunction, $this->allowedFunctions)) {
                     $errors[] = "Function '{$function}' is not allowed. Allowed functions: " . implode(', ', $this->allowedFunctions);
                 }
-            }
-        }
-
-        return [
-            'valid'  => empty($errors),
-            'errors' => $errors,
-        ];
-    }
-
-    /**
-     * Validate that all operators used are in the whitelist.
-     */
-    protected function validateOperators(string $expression): array
-    {
-        $errors = [];
-
-        // Remove string literals to avoid false positives
-        $cleanExpression = $this->removeStringLiterals($expression);
-
-        // Check for potentially dangerous operators
-        $dangerousOperators = ['||', '&&', ';', '--', '/*', '*/'];
-
-        foreach ($dangerousOperators as $operator) {
-            if (strpos($cleanExpression, $operator) !== false) {
-                $errors[] = "Operator '{$operator}' is not allowed";
             }
         }
 

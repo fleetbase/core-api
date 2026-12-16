@@ -77,11 +77,6 @@ class PublicWebhookUrl implements Rule
         return NetworkAddress::isBlockedIp($ip);
     }
 
-    protected function blockedIpv4Ranges(): array
-    {
-        return NetworkAddress::BLOCKED_IPV4_RANGES;
-    }
-
     protected function ipv4InCidr(string $ip, string $cidr): bool
     {
         return NetworkAddress::ipv4InCidr($ip, $cidr);

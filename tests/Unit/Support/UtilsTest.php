@@ -908,6 +908,7 @@ test('utils converts storefront urls into stored file records with owner metadat
         'http://images.example.test/catalog/empty.png'   => Http::response('', 200, ['Content-Type' => 'image/png']),
         'http://images.example.test/catalog/page.png'    => Http::response('<html></html>', 200, ['Content-Type' => 'text/html']),
         'http://images.example.test/missing.png'         => Http::response('', 404),
+        'http://images.example.test/down.png'            => fn () => throw new Illuminate\Http\Client\ConnectionException('Connection timed out'),
         '*'                                              => Http::response($png, 200, ['Content-Type' => 'image/png']),
     ]);
 
@@ -923,6 +924,8 @@ test('utils converts storefront urls into stored file records with owner metadat
             ->and(Utils::urlToStorefrontFile('http://images.example.test/catalog/page.png', 'Hero Image', $owner))->toBeNull()
             ->and(Utils::urlToStorefrontFile('http://internal.example.test/logo.png', 'Hero Image', $owner))->toBeNull()
             ->and(Utils::urlToStorefrontFile('http://169.254.169.254/latest/meta-data/', 'Hero Image', $owner))->toBeNull()
+            // a download that fails on the way is logged and skipped, not thrown
+            ->and(Utils::urlToStorefrontFile('http://images.example.test/down.png', 'Hero Image', $owner))->toBeNull()
             ->and($file)->toBeInstanceOf(File::class)
             ->and($file->company_uuid)->toBe('company-owner')
             ->and($file->uploader_uuid)->toBe('user-owner')

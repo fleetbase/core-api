@@ -255,6 +255,22 @@ test('the token gate keeps the organization key\'s reach to drivers and full adm
         ->and($asUser(gate_personal_access_token_person('customer', true), $order)->getStatusCode())->toBe(403);
 });
 
+test('the token gate keeps the organization key\'s reach from a member whose roles cannot be looked up', function () {
+    gate_personal_access_token_database();
+    $member = new class extends Fleetbase\Models\User {
+        public function hasRole($roles, ?string $guard = null): bool
+        {
+            throw new RuntimeException('roles unavailable');
+        }
+    };
+    $member->setRawAttributes(['uuid' => 'driver-user', 'type' => 'user']);
+
+    $response = gate_personal_access_token_handle(gate_personal_access_token_request('Fleetbase\\FleetOps\\Http\\Controllers\\Api\\v1\\OrderController@delete', ['id' => 'order_1'], $member, 'DELETE'));
+
+    expect($response->getStatusCode())->toBe(403)
+        ->and($response->getData(true)['error'])->toContain('needs the organization\'s API key');
+});
+
 test('the token gate leaves anyone\'s own token the routes that act as that person', function () {
     gate_personal_access_token_database();
     $member = fn (string $action, array $parameters = []) => gate_personal_access_token_handle(gate_personal_access_token_request($action, $parameters, gate_personal_access_token_person('user')));

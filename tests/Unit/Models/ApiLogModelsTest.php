@@ -255,8 +255,9 @@ it('keeps the API key and other credentials out of request and webhook logs as t
     ]);
     $webhookLog = new WebhookRequestLog();
     $webhookLog->setRawAttributes([
-        '_key' => 'flb_live_secretkey',
-        'meta' => json_encode(['api_key' => 'flb_live_secretkey', 'api_event_uuid' => 'event-1']),
+        '_key'    => 'flb_live_secretkey',
+        'meta'    => json_encode(['api_key' => 'flb_live_secretkey', 'api_event_uuid' => 'event-1']),
+        'headers' => json_encode(['Authorization' => 'Bearer flb_live_secretkey', 'Content-Type' => 'application/json']),
     ]);
 
     $request = $requestLog->toArray();
@@ -271,6 +272,7 @@ it('keeps the API key and other credentials out of request and webhook logs as t
         ->and($request['request_body'])->toBe(['customer' => ['name' => 'Ana', 'password' => '[redacted]']])
         ->and($request['response_body'])->toBe(['token' => '[redacted]', 'id' => 'customer_1'])
         ->and($webhook['meta'])->toBe(['api_key' => '[redacted]', 'api_event_uuid' => 'event-1'])
+        ->and($webhook['headers'])->toBe(['Authorization' => 'Bearer [redacted]', 'Content-Type' => 'application/json'])
         // Hidden from JSON only: the key stays on the record, so rolling it can carry it over
         ->and($requestLog->_key)->toBe('flb_live_secretkey');
 

@@ -387,6 +387,11 @@ namespace {
             ->and(Fleetbase\Support\CredentialRedactor::fields(['user' => ['password' => 'pw', 'email' => 'a@b.test'], 'token' => '', 'items' => [['secret' => 's']]]))
             ->toBe(['user' => ['password' => '[redacted]', 'email' => 'a@b.test'], 'token' => '', 'items' => [['secret' => '[redacted]']]])
             ->and(Fleetbase\Support\CredentialRedactor::rawJson('{"password":"pw"}'))->toBe('{"password":"[redacted]"}')
-            ->and(Fleetbase\Support\CredentialRedactor::rawJson('not json'))->toBe('not json');
+            ->and(Fleetbase\Support\CredentialRedactor::rawJson('not json'))->toBe('not json')
+            // Nothing to redact in a missing or empty value: it is kept as it is
+            ->and(Fleetbase\Support\CredentialRedactor::headers(null))->toBeNull()
+            ->and(Fleetbase\Support\CredentialRedactor::headers('Authorization: Bearer abc'))->toBe('Authorization: Bearer abc')
+            ->and(Fleetbase\Support\CredentialRedactor::rawJson(null))->toBeNull()
+            ->and(Fleetbase\Support\CredentialRedactor::rawJson(''))->toBe('');
     });
 }
