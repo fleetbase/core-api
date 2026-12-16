@@ -6,7 +6,6 @@ use Fleetbase\Attributes\SkipAuthorizationCheck;
 use Fleetbase\Models\ApiCredential;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\CompanyUser;
-use Fleetbase\Models\Directive;
 use Fleetbase\Models\Permission;
 use Fleetbase\Models\Policy;
 use Fleetbase\Models\Role;
@@ -620,6 +619,25 @@ class Auth extends Authentication
      */
     public static function resolvePermissionsFromRequest(Request $request): Collection
     {
+        // The guard and the query pipeline (directives) both ask; resolve once per request.
+        // Request attributes live and die with the request, so nothing crosses requests
+        // on an Octane worker.
+        $memoKey = 'fleetbase.required_permissions';
+        if ($request->attributes->has($memoKey)) {
+            return $request->attributes->get($memoKey);
+        }
+
+        $permissions = static::resolvePermissionsFromRequestUncached($request);
+        $request->attributes->set($memoKey, $permissions);
+
+        return $permissions;
+    }
+
+    /**
+     * Resolve the permissions a request requires, without the per-request memo.
+     */
+    protected static function resolvePermissionsFromRequestUncached(Request $request): Collection
+    {
         // If method has skip authorization check
         if (ControllerResolver::methodHasAttribute($request, SkipAuthorizationCheck::class)) {
             return collect();
@@ -661,11 +679,23 @@ class Auth extends Authentication
      */
     public static function getDirectivesFromRequest(Request $request): Collection
     {
-        $user        = static::getUserFromSession();
+        $user = static::getUserFromSession();
+
+        // Asked by the list cache and again by the query it may run; resolve once per
+        // request and user (request attributes never outlive the request)
+        $memoKey = 'fleetbase.directives.' . ($user?->uuid ?? 'guest');
+        if ($request->attributes->has($memoKey)) {
+            return $request->attributes->get($memoKey);
+        }
+
         $permissions = static::resolvePermissionsFromRequest($request);
-        $directives  = Directive::whereIn('permission_uuid', $permissions->pluck('id'))
-            ->with(['subject'])
-            ->get()
+        if ($permissions->isEmpty()) {
+            $request->attributes->set($memoKey, collect());
+
+            return collect();
+        }
+
+        $directives = PermissionIndex::directivesFor($permissions->pluck('id')->all())
             ->filter(
                 function ($directive) use ($user) {
                     if ($directive->subject instanceof Policy) {
@@ -679,6 +709,8 @@ class Auth extends Authentication
                     return false;
                 }
             );
+
+        $request->attributes->set($memoKey, $directives);
 
         return $directives;
     }
@@ -700,9 +732,7 @@ class Auth extends Authentication
     {
         $user        = static::getUserFromSession();
         $permissions = Permission::findByNames($names);
-        $directives  = Directive::whereIn('permission_uuid', $permissions->pluck('id'))
-            ->with(['subject'])
-            ->get()
+        $directives  = PermissionIndex::directivesFor($permissions->pluck('id')->all())
             ->filter(
                 function ($directive) use ($user) {
                     if ($directive->subject instanceof Policy) {
@@ -789,7 +819,7 @@ class Auth extends Authentication
      */
     public static function isResourceGuarded(string $resource): bool
     {
-        return Permission::where('name', 'like', '% ' . $resource)->exists();
+        return PermissionIndex::isResourceGuarded($resource);
     }
 
     /**

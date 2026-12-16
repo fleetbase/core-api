@@ -3,6 +3,7 @@
 namespace Fleetbase\Models;
 
 use Fleetbase\Contracts\Policy as PolicyContract;
+use Fleetbase\Support\PermissionIndex;
 use Fleetbase\Traits\Filterable;
 use Fleetbase\Traits\HasApiModelBehavior;
 use Fleetbase\Traits\HasUuid;
@@ -33,6 +34,18 @@ class Policy extends Model implements PolicyContract
      * @var string
      */
     protected $connection = 'mysql';
+
+    /**
+     * Writes retire the worker copies PermissionIndex answers authorization checks from.
+     */
+    protected static function booted(): void
+    {
+        foreach (['saved', 'deleted', 'restored'] as $event) {
+            if (method_exists(static::class, $event)) {
+                static::$event(fn ($model) => PermissionIndex::bumpVersion($model->getConnectionName()));
+            }
+        }
+    }
 
     /**
      * The primary key for the model.
