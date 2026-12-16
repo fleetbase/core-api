@@ -29,6 +29,22 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Token Last Used
+    |--------------------------------------------------------------------------
+    |
+    | Sanctum writes `personal_access_tokens.last_used_at` on every request a
+    | token authenticates, one UPDATE per API call. Fleetbase turns Sanctum's
+    | write off and records the time itself (Fleetbase\Listeners\
+    | RecordTokenLastUsed), at most once per `last_used_at_interval` seconds per
+    | token. Set the interval to 0 to stop recording it altogether.
+    |
+    */
+
+    'last_used_at'          => false,
+    'last_used_at_interval' => (int) env('SANCTUM_LAST_USED_AT_INTERVAL', 300),
+
+    /*
+    |--------------------------------------------------------------------------
     | Sanctum Middleware
     |--------------------------------------------------------------------------
     |
