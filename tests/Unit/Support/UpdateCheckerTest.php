@@ -6,6 +6,7 @@ use Fleetbase\Http\Requests\AdminRequest;
 use Fleetbase\Support\UpdateChecker;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository as CacheRepository;
+use Illuminate\Container\Container;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
@@ -223,6 +224,74 @@ test('update checker does not guess a version it cannot read', function () {
 
         update_checker_fixture(['fleetbase.updates.current_version' => null]);
         expect(UpdateChecker::currentVersion())->toBeNull();
+    } finally {
+        unlink($file);
+    }
+});
+
+test('reported version is the stamped version, else the console package version, else the configured default', function () {
+    $file = update_checker_version_file(json_encode(['name' => '@fleetbase/console', 'version' => '0.9.6']));
+
+    try {
+        // FLEETBASE_VERSION stamped by the build wins over the package file.
+        update_checker_fixture(['fleetbase.updates.current_version' => '0.9.0', 'fleetbase.updates.version_file' => $file, 'fleetbase.version' => '0.9.0']);
+        expect(UpdateChecker::reportedVersion())->toBe('0.9.0');
+
+        update_checker_fixture(['fleetbase.updates.current_version' => 'v0.9.1', 'fleetbase.updates.version_file' => $file, 'fleetbase.version' => 'v0.9.1']);
+        expect(UpdateChecker::reportedVersion())->toBe('0.9.1');
+
+        // A source install without FLEETBASE_VERSION reports the console's package version, not the old default.
+        update_checker_fixture(['fleetbase.updates.current_version' => null, 'fleetbase.updates.version_file' => $file, 'fleetbase.version' => '0.7.1']);
+        expect(UpdateChecker::reportedVersion())->toBe('0.9.6');
+
+        // Neither known: the configured version, as before.
+        update_checker_fixture(['fleetbase.updates.current_version' => null, 'fleetbase.updates.version_file' => $file . '.missing', 'fleetbase.version' => '0.7.1']);
+        expect(UpdateChecker::reportedVersion())->toBe('0.7.1');
+
+        update_checker_fixture(['fleetbase.updates.current_version' => null, 'fleetbase.updates.version_file' => null, 'fleetbase.version' => '0.7.1']);
+        expect(UpdateChecker::reportedVersion())->toBe('0.7.1');
+    } finally {
+        unlink($file);
+    }
+});
+
+test('source version is kept in the cache until the package file changes', function () {
+    $file = update_checker_version_file(json_encode(['version' => '0.9.6']));
+
+    try {
+        update_checker_fixture(['fleetbase.updates.current_version' => null, 'fleetbase.updates.version_file' => $file]);
+        expect(UpdateChecker::reportedVersion())->toBe('0.9.6');
+
+        // Same size and modified time: served from the cache, the file is not read again.
+        $mtime = filemtime($file);
+        file_put_contents($file, json_encode(['version' => '0.9.7']));
+        touch($file, $mtime);
+        clearstatcache();
+        expect(UpdateChecker::reportedVersion())->toBe('0.9.6');
+
+        // An upgrade rewrites the file: the new version is reported straight away.
+        touch($file, $mtime + 60);
+        clearstatcache();
+        expect(UpdateChecker::reportedVersion())->toBe('0.9.7');
+    } finally {
+        unlink($file);
+    }
+});
+
+test('source version is read directly when the cache cannot be used', function () {
+    $file = update_checker_version_file(json_encode(['version' => '0.9.6']));
+
+    try {
+        update_checker_fixture(['fleetbase.updates.current_version' => null, 'fleetbase.updates.version_file' => $file]);
+        Container::getInstance()->instance('cache', new class {
+            public function remember(): never
+            {
+                throw new RuntimeException('cache store is down');
+            }
+        });
+        Facade::clearResolvedInstances();
+
+        expect(UpdateChecker::reportedVersion())->toBe('0.9.6');
     } finally {
         unlink($file);
     }

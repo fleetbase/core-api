@@ -55,6 +55,24 @@ namespace {
             ->and($rule->passes('url', 'https://224.0.0.1/hook'))->toBeFalse();
     });
 
+    test('public webhook url rule shares the blocked range list with remote file downloads', function () {
+        PublicWebhookUrlDnsRecords::$records = [
+            'v6-internal.fleetbase.test' => [
+                ['ip' => '93.184.216.34'],
+                ['ipv6' => 'fd00:ec2::254'],
+            ],
+        ];
+
+        $rule = new PublicWebhookUrl();
+
+        expect($rule->passes('url', 'https://[fd00:ec2::254]/hook'))->toBeFalse()
+            ->and($rule->passes('url', 'https://[::ffff:169.254.169.254]/hook'))->toBeFalse()
+            ->and($rule->passes('url', 'https://[fe80::1]/hook'))->toBeFalse()
+            ->and($rule->passes('url', 'https://v6-internal.fleetbase.test/hook'))->toBeFalse()
+            ->and($rule->passes('url', 'https://api.cluster.internal/hook'))->toBeFalse()
+            ->and($rule->passes('url', 'https://[2606:2800:220:1:248:1893:25c8:1946]/hook'))->toBeTrue();
+    });
+
     test('public webhook url cidr helper safely rejects invalid comparison inputs', function () {
         $rule = new class extends PublicWebhookUrl {
             public function cidrMatches(string $ip, string $cidr): bool

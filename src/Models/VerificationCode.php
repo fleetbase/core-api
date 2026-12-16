@@ -79,6 +79,11 @@ class VerificationCode extends Model
     public const CHECK_LOCKED  = 'locked';
 
     /**
+     * Wrong codes a public verification flow allows before a code locks.
+     */
+    public const MAX_ATTEMPTS = 5;
+
+    /**
      * The plain code of a code made by {@see issue()}. It lives on this instance only, so the
      * caller can send it once; the database keeps an HMAC of it.
      */
@@ -168,6 +173,41 @@ class VerificationCode extends Model
     }
 
     /**
+     * Try a submitted code against the row a query finds, returning the row only when the
+     * code is right. Rows are never looked up by code, so a wrong guess counts against the
+     * row, and the row is locked while it is checked, so parallel guesses can't share one
+     * attempt count.
+     *
+     * On MySQL a non-string bound to a string column compares by numeric cast, so a JSON
+     * number, boolean or array is refused here and never reaches a query.
+     *
+     * `$outcome` receives one of the CHECK_* constants: CHECK_INVALID also when the query
+     * finds no row, CHECK_LOCKED when this or an earlier guess used up the attempts.
+     *
+     * @param \Illuminate\Database\Eloquent\Builder $query     finds the code, without matching on its value
+     * @param mixed                                 $plainCode the code as submitted
+     */
+    public static function attempt($query, $plainCode, int $maxAttempts = self::MAX_ATTEMPTS, ?string &$outcome = null): ?static
+    {
+        $outcome = self::CHECK_INVALID;
+
+        if (!is_string($plainCode) || trim($plainCode) === '') {
+            return null;
+        }
+
+        return $query->getConnection()->transaction(function () use ($query, $plainCode, $maxAttempts, &$outcome) {
+            $verifyCode = $query->lockForUpdate()->first();
+            if (!$verifyCode) {
+                return null;
+            }
+
+            $outcome = $verifyCode->check($plainCode, $maxAttempts);
+
+            return $outcome === self::CHECK_VALID ? $verifyCode : null;
+        });
+    }
+
+    /**
      * How many wrong codes {@see check()} still allows.
      */
     public function attemptsLeft(int $maxAttempts = 3): int
@@ -222,14 +262,27 @@ class VerificationCode extends Model
      */
     public static function findActiveForSubject(string $for, string $subjectUuid): ?static
     {
+        return static::activeForSubjectQuery($for, $subjectUuid)->first();
+    }
+
+    /**
+     * Query for the newest live code for a subject and purpose, for {@see attempt()}. With
+     * `$withLocked`, a locked code is found too, so a caller can say the code is used up
+     * instead of calling it wrong; it still never verifies.
+     *
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public static function activeForSubjectQuery(string $for, string $subjectUuid, bool $withLocked = false)
+    {
+        $excluded = $withLocked ? [self::STATUS_USED] : [self::STATUS_USED, self::STATUS_LOCKED];
+
         return static::query()
             ->where('for', $for)
             ->where('subject_uuid', $subjectUuid)
-            ->where(function ($query) {
-                $query->whereNull('status')->orWhereNotIn('status', [self::STATUS_USED, self::STATUS_LOCKED]);
+            ->where(function ($query) use ($excluded) {
+                $query->whereNull('status')->orWhereNotIn('status', $excluded);
             })
-            ->orderByDesc('created_at')
-            ->first();
+            ->orderByDesc('created_at');
     }
 
     /**
@@ -484,7 +537,7 @@ class VerificationCode extends Model
         // Send SMS using SmsService with automatic provider routing
         if ($destination && !$fictional) {
             try {
-                $smsService = new SmsService();
+                $smsService = app(SmsService::class);
                 $smsService->send($destination, $message, $smsOptions, $provider);
             } catch (\Throwable $e) {
                 // Log error but don't fail the verification code generation

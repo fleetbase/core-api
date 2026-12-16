@@ -5,6 +5,7 @@ use Fleetbase\Http\Controllers\Internal\v1\OnboardController;
 use Fleetbase\Http\Requests\OnboardRequest;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\User;
+use Fleetbase\Models\VerificationCode;
 use Illuminate\Contracts\Config\Repository as ConfigRepositoryContract;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Database\Eloquent\Model as EloquentModel;
@@ -528,6 +529,10 @@ test('onboard controller validates verification resend session identity before c
         'session' => base64_encode('11111111-1111-4111-8111-111111111111'),
         'phone'   => '+15555550999',
     ]));
+    $smsMissing = onboard_controller()->sendVerificationSms(onboard_request([
+        'session' => base64_encode('99999999-9999-4999-8999-999999999999'),
+        'phone'   => '+15555550999',
+    ]));
 
     expect($emailMismatch->getStatusCode())->toBe(400)
         ->and($emailMismatch->getData(true))->toBe(['errors' => ['Email address provided does not match for this verification session.']])
@@ -535,6 +540,8 @@ test('onboard controller validates verification resend session identity before c
         ->and($emailMissing->getData(true))->toBe(['errors' => ['No user found with provided email address.']])
         ->and($smsMismatch->getStatusCode())->toBe(400)
         ->and($smsMismatch->getData(true))->toBe(['errors' => ['Phone number provided does not match for this verification session.']])
+        ->and($smsMissing->getStatusCode())->toBe(400)
+        ->and($smsMissing->getData(true))->toBe(['errors' => ['This verification session has expired. Sign in again to get a new one.']])
         ->and($capsule->getConnection('mysql')->table('verification_codes')->count())->toBe(0);
 });
 
@@ -647,7 +654,7 @@ test('onboard controller verifies phone codes without overwriting completed onbo
     Carbon::setTestNow(Carbon::parse('2026-07-18 10:30:00', 'UTC'));
     onboard_controller_seed_user(
         $capsule,
-        ['email_verified_at'       => '2026-07-17 08:00:00'],
+        [],
         ['onboarding_completed_at' => '2026-07-17 08:00:00', 'onboarding_completed_by_uuid' => '22222222-2222-4222-8222-222222222222']
     );
     onboard_controller_seed_code($capsule, [
@@ -666,10 +673,204 @@ test('onboard controller verifies phone codes without overwriting completed onbo
 
     expect($response->getStatusCode())->toBe(200)
         ->and($response->getData(true)['status'])->toBe('ok')
-        ->and($user->email_verified_at)->toBe('2026-07-17 08:00:00')
+        ->and($user->email_verified_at)->toBeNull()
         ->and($user->phone_verified_at)->toBe('2026-07-18 10:30:00')
         ->and($company->onboarding_completed_at)->toBe('2026-07-17 08:00:00')
         ->and($company->onboarding_completed_by_uuid)->toBe('22222222-2222-4222-8222-222222222222');
+});
+
+function onboard_controller_code_row(Capsule $capsule, string $uuid = 'verification-code-1'): object
+{
+    return $capsule->getConnection('mysql')->table('verification_codes')->where('uuid', $uuid)->first();
+}
+
+function onboard_controller_token_count(Capsule $capsule): int
+{
+    return $capsule->getConnection('mysql')->table('personal_access_tokens')->count();
+}
+
+test('onboard verification refuses a code or session that is not a string', function (mixed $code, mixed $session) {
+    $capsule = onboard_controller_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-18 09:30:00', 'UTC'));
+    onboard_controller_seed_user($capsule);
+    onboard_controller_seed_code($capsule);
+
+    $response = onboard_controller()->verifyEmail(onboard_request(['session' => $session, 'code' => $code]));
+
+    expect($response->getStatusCode())->toBe(400)
+        ->and(onboard_controller_token_count($capsule))->toBe(0)
+        ->and(json_decode(onboard_controller_code_row($capsule)->meta, true))->toBe([])
+        ->and(onboard_controller_code_row($capsule)->status)->toBe('active');
+})->with([
+    'integer code'    => [123456, '11111111-1111-4111-8111-111111111111'],
+    'zero code'       => [0, '11111111-1111-4111-8111-111111111111'],
+    'boolean code'    => [true, '11111111-1111-4111-8111-111111111111'],
+    'array code'      => [['123456'], '11111111-1111-4111-8111-111111111111'],
+    'empty code'      => ['  ', '11111111-1111-4111-8111-111111111111'],
+    'integer session' => ['123456', 0],
+    'array session'   => ['123456', ['11111111-1111-4111-8111-111111111111']],
+]);
+
+test('onboard verification locks a code after the allowed wrong attempts', function () {
+    $capsule = onboard_controller_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-18 09:30:00', 'UTC'));
+    onboard_controller_seed_user($capsule);
+    onboard_controller_seed_code($capsule);
+
+    $session = '11111111-1111-4111-8111-111111111111';
+    foreach (range(1, VerificationCode::MAX_ATTEMPTS - 1) as $attempt) {
+        $wrong = onboard_controller()->verifyEmail(onboard_request(['session' => $session, 'code' => '000000']));
+        expect($wrong->getData(true))->toBe(['errors' => ['Invalid verification code.']]);
+    }
+
+    $last  = onboard_controller()->verifyEmail(onboard_request(['session' => $session, 'code' => '000000']));
+    $right = onboard_controller()->verifyEmail(onboard_request(['session' => $session, 'code' => '123456']));
+    $row   = onboard_controller_code_row($capsule);
+
+    expect($last->getData(true))->toBe(['errors' => ['Too many wrong codes. Request a new code.']])
+        ->and($row->status)->toBe(VerificationCode::STATUS_LOCKED)
+        ->and(json_decode($row->meta, true)['attempts'])->toBe(VerificationCode::MAX_ATTEMPTS)
+        // The right code no longer verifies once the code is locked, and says what to do next.
+        ->and($right->getData(true))->toBe(['errors' => ['Too many wrong codes. Request a new code.']])
+        ->and($capsule->getConnection('mysql')->table('users')->where('uuid', $session)->value('email_verified_at'))->toBeNull()
+        ->and(onboard_controller_token_count($capsule))->toBe(0);
+});
+
+test('onboard verification refuses used and locked codes and marks a redeemed code used', function () {
+    $capsule = onboard_controller_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-18 09:30:00', 'UTC'));
+    onboard_controller_seed_user($capsule);
+    onboard_controller_seed_code($capsule, ['status' => VerificationCode::STATUS_USED]);
+    onboard_controller_seed_code($capsule, ['uuid' => 'verification-code-2', 'status' => VerificationCode::STATUS_LOCKED]);
+
+    $session = '11111111-1111-4111-8111-111111111111';
+    $refused = onboard_controller()->verifyEmail(onboard_request(['session' => $session, 'code' => '123456']));
+
+    // An sms code is written with the status "pending", which is still live.
+    onboard_controller_seed_code($capsule, ['uuid' => 'verification-code-3', 'for' => 'phone_verification', 'code' => '654321', 'status' => 'pending']);
+    $accepted = onboard_controller()->verifyEmail(onboard_request(['session' => $session, 'code' => '654321']));
+
+    // The used code is gone; the locked one is reported as such, so the user asks for a new one.
+    expect($refused->getData(true))->toBe(['errors' => ['Too many wrong codes. Request a new code.']])
+        ->and($accepted->getStatusCode())->toBe(200)
+        ->and(onboard_controller_code_row($capsule, 'verification-code-3')->status)->toBe(VerificationCode::STATUS_USED);
+});
+
+test('onboard verification issues no token to an account that is already verified', function (array $user) {
+    $capsule = onboard_controller_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-18 09:30:00', 'UTC'));
+    onboard_controller_seed_user($capsule, $user);
+    onboard_controller_seed_code($capsule);
+
+    $response = onboard_controller()->verifyEmail(onboard_request([
+        'session' => base64_encode('11111111-1111-4111-8111-111111111111'),
+        'code'    => '123456',
+    ]));
+
+    expect($response->getStatusCode())->toBe(400)
+        ->and($response->getData(true))->toBe(['errors' => ['This account is already verified. Sign in with your email and password.']])
+        ->and(onboard_controller_token_count($capsule))->toBe(0)
+        ->and(onboard_controller_code_row($capsule)->status)->toBe('active');
+})->with([
+    'verified email' => [['email_verified_at' => '2026-07-17 08:00:00']],
+    'verified phone' => [['phone_verified_at' => '2026-07-17 08:00:00']],
+    'administrator'  => [['type' => 'admin']],
+]);
+
+test('onboard verification verifies a driver but gives them no console token', function () {
+    $capsule = onboard_controller_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-18 09:30:00', 'UTC'));
+    onboard_controller_seed_user($capsule, ['type' => 'driver']);
+    onboard_controller_seed_code($capsule);
+
+    $response = onboard_controller()->verifyEmail(onboard_request([
+        'session' => '11111111-1111-4111-8111-111111111111',
+        'code'    => '123456',
+    ]));
+    $user = $capsule->getConnection('mysql')->table('users')->where('uuid', '11111111-1111-4111-8111-111111111111')->first();
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and($response->getData(true)['token'])->toBeNull()
+        ->and($user->email_verified_at)->toBe('2026-07-18 09:30:00')
+        ->and($user->status)->toBe('active')
+        ->and($user->last_login)->toBeNull()
+        ->and(onboard_controller_token_count($capsule))->toBe(0);
+});
+
+test('onboard verification verifies the subject of the code rather than the caller', function () {
+    $capsule = onboard_controller_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-18 09:30:00', 'UTC'));
+    onboard_controller_seed_user($capsule);
+    onboard_controller_seed_code($capsule);
+    $capsule->getConnection('mysql')->table('users')->insert([
+        'uuid'       => '22222222-2222-4222-8222-222222222222',
+        'public_id'  => 'user_2',
+        'name'       => 'Other Caller',
+        'email'      => 'caller@example.test',
+        'type'       => 'user',
+        'created_at' => '2026-07-18 00:00:00',
+        'updated_at' => '2026-07-18 00:00:00',
+    ]);
+    $caller = User::where('uuid', '22222222-2222-4222-8222-222222222222')->first();
+
+    $response = onboard_controller()->verifyEmail(onboard_request([
+        'session' => '11111111-1111-4111-8111-111111111111',
+        'code'    => '123456',
+    ], $caller));
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and(User::where('uuid', '11111111-1111-4111-8111-111111111111')->first()->email_verified_at)->not->toBeNull()
+        ->and(User::where('uuid', '22222222-2222-4222-8222-222222222222')->first()->email_verified_at)->toBeNull();
+});
+
+test('onboard endpoints resolve the opaque session of a verification session', function () {
+    $capsule = onboard_controller_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-18 09:30:00', 'UTC'));
+    onboard_controller_seed_user($capsule);
+    onboard_controller_seed_code($capsule);
+
+    $token = str_repeat('a', 40);
+    $redis = new class($token) {
+        public array $asked = [];
+
+        public function __construct(private string $token)
+        {
+        }
+
+        public function get(string $key): ?string
+        {
+            $this->asked[] = $key;
+
+            return match ($key) {
+                $this->token         => json_encode(['email' => 'ada@example.test', 'user_uuid' => '11111111-1111-4111-8111-111111111111']),
+                str_repeat('b', 40)  => json_encode(['user_uuid' => ['not-a-string']]),
+                default              => null,
+            };
+        }
+    };
+    app()->instance('redis', $redis);
+    Facade::clearResolvedInstance('redis');
+
+    $session       = base64_encode($token);
+    $emailMismatch = onboard_controller()->sendVerificationEmail(onboard_request(['session' => $session, 'email' => 'other@example.test']));
+    $smsMismatch   = onboard_controller()->sendVerificationSms(onboard_request(['session' => $session, 'phone' => '+15555550999']));
+    $malformed     = onboard_controller()->verifyEmail(onboard_request(['session' => base64_encode(str_repeat('b', 40)), 'code' => '123456']));
+    $expired       = onboard_controller()->verifyEmail(onboard_request(['session' => base64_encode(str_repeat('c', 40)), 'code' => '123456']));
+    // Not the shape of a session token, so this must never become a Redis key.
+    $otherKey      = onboard_controller()->verifyEmail(onboard_request(['session' => base64_encode('fleetbase_database_queues:default'), 'code' => '123456']));
+    $verified      = onboard_controller()->verifyEmail(onboard_request(['session' => $session, 'code' => '123456']));
+
+    expect($emailMismatch->getData(true))->toBe(['errors' => ['Email address provided does not match for this verification session.']])
+        ->and($smsMismatch->getData(true))->toBe(['errors' => ['Phone number provided does not match for this verification session.']])
+        ->and($malformed->getData(true))->toBe(['errors' => ['No session to verify email for.']])
+        ->and($expired->getData(true))->toBe(['errors' => ['No session to verify email for.']])
+        ->and($otherKey->getData(true))->toBe(['errors' => ['No session to verify email for.']])
+        ->and($verified->getStatusCode())->toBe(200)
+        ->and($verified->getData(true)['token'])->toContain('|')
+        ->and($redis->asked)->not->toContain('fleetbase_database_queues:default');
+
+    app()->forgetInstance('redis');
+    Facade::clearResolvedInstance('redis');
 });
 
 /**
@@ -1073,12 +1274,13 @@ test('first account service emails a link to set a password when none was given'
     $text         = first_account_mail_text($notification->toMail($user));
 
     expect($notification->via($user))->toBe(['mail'])
-        ->and($notification->toArray($user))->toBe(['code' => $notification->verificationCode->code])
+        ->and($notification->toArray($user))->toBe(['code' => $notification->code])
+        ->and($notification->verificationCode->code)->toBe(VerificationCode::hashCode($notification->code))
         ->and($notification->url)->toContain('https://console.fleetbase.test/auth/reset-password/' . $code->uuid)
         ->and($text)->toContain('Set your password for Fleetbase')
         ->and($text)->toContain('administrator of Parcel Co')
         ->and($text)->toContain('works for 24 hours')
-        ->and($text)->toContain('Your code: ' . $notification->verificationCode->code);
+        ->and($text)->toContain('Your code: ' . $notification->code);
 });
 
 test('first account service sends nothing without notify', function () {

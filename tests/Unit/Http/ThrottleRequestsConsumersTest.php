@@ -45,10 +45,10 @@ function throttle_consumers_identify(string $credential, array $consumer): void
     cache()->put(ApiRateLimits::CONSUMER_CACHE_PREFIX . sha1($credential), $consumer, 600);
 }
 
-function throttle_consumers_request(string $uri = '/v1/orders', array $server = [], ?object $user = null): Request
+function throttle_consumers_request(string $uri = '/v1/orders', array $server = [], ?object $user = null, array $middleware = ['fleetbase.api']): Request
 {
     $request = Request::create($uri, 'GET', [], [], [], array_merge(['REMOTE_ADDR' => '10.0.0.5'], $server));
-    $request->setRouteResolver(fn () => new Illuminate\Routing\Route(['GET'], ltrim($uri, '/'), fn () => null));
+    $request->setRouteResolver(fn () => (new Illuminate\Routing\Route(['GET'], ltrim($uri, '/'), fn () => null))->middleware($middleware));
     $request->setUserResolver(fn () => $user);
 
     return $request;
@@ -148,8 +148,10 @@ test('throttle requests applies organization overrides to the consumer behind a 
         ->and($other)->toBe([200, 429])
         ->and($recorded[sha1('fleetbase-throttle|v1|credential|Bearer flb_live_partner')]['limit'])->toBe(3)
         ->and($recorded[sha1('fleetbase-throttle|v1|credential|Bearer flb_live_internal')])->toMatchArray(['label' => 'Internal', 'limit' => null])
-        // No cached identity and no database: the credential is reported as unrecognized.
-        ->and($recorded[sha1('fleetbase-throttle|v1|credential|Bearer flb_live_other')])->toMatchArray(['type' => 'unknown', 'limit' => 1]);
+        // No cached identity and no database: the credential is reported as unrecognized,
+        // and counts against the caller's address rather than a bucket of its own.
+        ->and($recorded[sha1('fleetbase-throttle|v1|ip|10.0.0.5')])->toMatchArray(['type' => 'unknown', 'limit' => 1])
+        ->and($recorded)->not->toHaveKey(sha1('fleetbase-throttle|v1|credential|Bearer flb_live_other'));
 });
 
 test('throttle requests still counts consumers when throttling is disabled or the key is unlimited', function () {
@@ -171,7 +173,7 @@ test('throttle requests still counts consumers when throttling is disabled or th
     $unlimited = throttle_consumers_send($middleware, throttle_consumers_request('/v1/orders', ['HTTP_AUTHORIZATION' => 'Bearer load-test']));
 
     expect($unlimited)->toBe(200)
-        ->and(throttle_consumers_recorded($redis)[sha1('fleetbase-throttle|v1|credential|Bearer load-test')])->toMatchArray([
+        ->and(throttle_consumers_recorded($redis)[sha1('fleetbase-throttle|v1|ip|10.0.0.5')])->toMatchArray([
             'type'  => 'unknown',
             'limit' => null,
         ]);
@@ -210,4 +212,58 @@ test('throttle requests skips consumer lookups and metrics when tracking is off 
 
     expect($statuses)->toBe([200, 429])
         ->and($redis->commands)->toBe([]);
+});
+
+test('throttle requests gives made up credentials no bucket of their own', function (array $middleware) {
+    throttle_consumers_fixture(['max_attempts' => 2]);
+    $limiter = throttle_consumers_middleware();
+
+    $statuses = array_map(fn (int $i) => throttle_consumers_send(
+        $limiter,
+        throttle_consumers_request('/int/v1/auth/login', ['HTTP_AUTHORIZATION' => 'Bearer made-up-' . $i], null, $middleware)
+    ), range(1, 3));
+
+    // The same goes for the other places a credential can be presented.
+    $query = throttle_consumers_send($limiter, throttle_consumers_request('/int/v1/auth/login?api_key=made-up', [], null, $middleware));
+
+    // A different address is a different caller.
+    $elsewhere = throttle_consumers_send($limiter, throttle_consumers_request('/int/v1/auth/login', ['HTTP_AUTHORIZATION' => 'Bearer made-up-4', 'REMOTE_ADDR' => '203.0.113.9'], null, $middleware));
+
+    expect($statuses)->toBe([200, 200, 429])
+        ->and($query)->toBe(429)
+        ->and($elsewhere)->toBe(200);
+})->with([
+    'public route'         => [[ThrottleRequests::class]],
+    'authenticating route' => [['fleetbase.api']],
+    'app route'            => [['fleetbase.api-or-platform']],
+]);
+
+test('throttle requests keys a public route on the address even for a real credential', function () {
+    $redis = throttle_consumers_fixture(ApiRateLimits::normalize([
+        'max_attempts' => 2,
+        'overrides'    => [['company_uuid' => 'company-internal', 'unlimited' => true]],
+    ]));
+    $limiter = throttle_consumers_middleware();
+    throttle_consumers_identify('Bearer one', ['type' => 'token', 'label' => 'One', 'company_uuid' => 'company-internal']);
+    throttle_consumers_identify('Bearer two', ['type' => 'token', 'label' => 'Two', 'company_uuid' => 'company-internal']);
+
+    $public = fn (string $credential) => throttle_consumers_send(
+        $limiter,
+        throttle_consumers_request('/int/v1/auth/login', ['HTTP_AUTHORIZATION' => $credential], null, [ThrottleRequests::class])
+    );
+
+    // Signing in mints tokens, so a token must not buy a new bucket or an organization's limit here.
+    expect([$public('Bearer one'), $public('Bearer two'), $public('Bearer one')])->toBe([200, 200, 429])
+        ->and(throttle_consumers_recorded($redis)[sha1('fleetbase-throttle|int|ip|10.0.0.5')])->toMatchArray(['type' => 'ip', 'limit' => 2]);
+});
+
+test('throttle requests keeps real credentials in their own bucket behind one address', function () {
+    throttle_consumers_fixture(['max_attempts' => 1]);
+    $limiter = throttle_consumers_middleware();
+    throttle_consumers_identify('Bearer flb_live_a', ['type' => 'api_key', 'label' => 'A', 'company_uuid' => 'company-a']);
+    throttle_consumers_identify('Bearer flb_live_b', ['type' => 'api_key', 'label' => 'B', 'company_uuid' => 'company-b']);
+
+    $send = fn (string $credential) => throttle_consumers_send($limiter, throttle_consumers_request('/v1/orders', ['HTTP_AUTHORIZATION' => $credential]));
+
+    expect([$send('Bearer flb_live_a'), $send('Bearer flb_live_a'), $send('Bearer flb_live_b')])->toBe([200, 429, 200]);
 });

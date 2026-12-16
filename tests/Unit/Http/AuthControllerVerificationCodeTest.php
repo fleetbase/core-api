@@ -338,7 +338,7 @@ test('create password reset is enumeration safe and dedupes email and ip attempt
         ->and($codes)->toHaveCount(1)
         ->and($codes->first()->for)->toBe('password_reset')
         ->and($codes->first()->status)->toBe('active')
-        ->and($codes->first()->meta)->toBe(['email' => 'reset@example.test'])
+        ->and($codes->first()->meta)->toBe(['email' => 'reset@example.test', 'hashed' => true, 'attempts' => 0])
         ->and($notification->sent)->toHaveCount(1)
         ->and($notification->sent[0][0]->uuid)->toBe('user-reset')
         ->and($notification->sent[0][1])->toBeInstanceOf(Fleetbase\Notifications\UserForgotPassword::class);
@@ -370,7 +370,78 @@ test('create password reset deletes stale active codes before issuing a fresh re
         ->and($oldCode->deleted_at)->not->toBeNull()
         ->and($newCode)->not->toBeNull()
         ->and($newCode->for)->toBe('password_reset')
-        ->and($newCode->meta)->toBe(['email' => 'reset@example.test']);
+        ->and($newCode->meta)->toBe(['email' => 'reset@example.test', 'hashed' => true, 'attempts' => 0]);
+});
+
+test('create password reset stores only an hmac of the code, and the emailed code resets the password', function () {
+    $capsule = auth_controller_verification_code_database();
+    auth_controller_verification_code_insert_user($capsule, [
+        'uuid'     => 'user-reset',
+        'email'    => 'reset@example.test',
+        'password' => password_hash('old-password', PASSWORD_BCRYPT),
+    ]);
+
+    (new AuthController())->createPasswordReset(auth_controller_forgot_password_request([
+        'email' => 'reset@example.test',
+    ]));
+
+    $stored       = VerificationCode::where('subject_uuid', 'user-reset')->firstOrFail();
+    $notification = app(Illuminate\Contracts\Notifications\Dispatcher::class)->sent[0][1];
+
+    expect($notification->code)->toMatch('/^\d{6}$/')
+        ->and($stored->code)->not->toBe($notification->code)
+        ->and($stored->code)->toBe(VerificationCode::hashCode($notification->code))
+        ->and($notification->toArray(null))->toBe(['code' => $notification->code]);
+
+    // The stored value itself is not accepted as a code
+    $withStoredValue = (new AuthController())->resetPassword(auth_controller_reset_password_request([
+        'link'     => $stored->uuid,
+        'code'     => $stored->code,
+        'password' => 'new-password',
+    ]));
+
+    $response = (new AuthController())->resetPassword(auth_controller_reset_password_request([
+        'link'     => $stored->uuid,
+        'code'     => $notification->code,
+        'password' => 'new-password',
+    ]));
+
+    expect($withStoredValue->getStatusCode())->toBe(400)
+        ->and($response->getStatusCode())->toBe(200)
+        ->and(password_verify('new-password', User::find('user-reset')->password))->toBeTrue();
+});
+
+test('reset password locks a code after three wrong attempts and rejects non-string input', function () {
+    $capsule = auth_controller_verification_code_database();
+    auth_controller_verification_code_insert_user($capsule, [
+        'uuid'  => 'user-reset',
+        'email' => 'reset@example.test',
+    ]);
+    $code = VerificationCode::issue(User::find('user-reset'), 'password_reset', ['meta' => ['email' => 'reset@example.test']]);
+
+    $nonString = (new AuthController())->resetPassword(auth_controller_reset_password_request([
+        'link'     => $code->uuid,
+        'code'     => (int) $code->plainCode,
+        'password' => 'new-password',
+    ]));
+
+    foreach (['000000', '000001', '000002'] as $wrong) {
+        (new AuthController())->resetPassword(auth_controller_reset_password_request([
+            'link'     => $code->uuid,
+            'code'     => $wrong,
+            'password' => 'new-password',
+        ]));
+    }
+
+    $afterLock = (new AuthController())->resetPassword(auth_controller_reset_password_request([
+        'link'     => $code->uuid,
+        'code'     => $code->plainCode,
+        'password' => 'new-password',
+    ]));
+
+    expect($nonString->getStatusCode())->toBe(400)
+        ->and($afterLock->getStatusCode())->toBe(400)
+        ->and(VerificationCode::withTrashed()->where('uuid', $code->uuid)->first()->status)->toBe(VerificationCode::STATUS_LOCKED);
 });
 
 test('reset password rejects missing or mismatched verification code records', function () {
@@ -631,3 +702,158 @@ test('confirm contact verification refuses invalid expired and outdated links', 
         ->and($outdated->getData(true))->toBe(['errors' => ['This verification link is no longer valid.']])
         ->and(User::find('user-contact')->email_verified_at)->toBeNull();
 });
+
+/**
+ * Seeds a user and one live code for each public link flow. On SQLite an integer equal to
+ * a numeric code still matches it, as MySQL does, so these fail if a number reaches a query.
+ */
+function auth_controller_link_flow(Capsule $capsule, string $flow): callable
+{
+    auth_controller_verification_code_insert_user($capsule, ['uuid' => 'user-link', 'email' => 'link@example.test']);
+
+    [$for, $meta, $call] = match ($flow) {
+        'reset password' => [
+            'password_reset',
+            [],
+            fn (array $input) => (new AuthController())->resetPassword(auth_controller_reset_password_request($input + ['password' => 'new-password'])),
+        ],
+        'confirm email change' => [
+            'email_change',
+            ['old_email'      => 'link@example.test', 'new_email' => 'new@example.test'],
+            fn (array $input) => (new AuthController())->confirmEmailChange(auth_controller_verification_code_request($input)),
+        ],
+        'confirm contact verification' => [
+            'email_verification',
+            ['source'         => 'admin_request', 'channel' => 'email', 'value' => 'link@example.test'],
+            fn (array $input) => (new AuthController())->confirmContactVerification(auth_controller_verification_code_request($input)),
+        ],
+    };
+
+    auth_controller_verification_code_insert($capsule, [
+        'uuid'         => 'link-code',
+        'subject_uuid' => 'user-link',
+        'subject_type' => User::class,
+        'code'         => '123456',
+        'for'          => $for,
+        'meta'         => json_encode($meta),
+    ]);
+
+    return $call;
+}
+
+dataset('link flows', ['reset password', 'confirm email change', 'confirm contact verification']);
+
+test('public link flows refuse a link or code that is not a string', function (string $flow, array $input) {
+    $capsule = auth_controller_verification_code_database();
+    $call    = auth_controller_link_flow($capsule, $flow);
+
+    $response = $call($input);
+    $code     = VerificationCode::where('uuid', 'link-code')->first();
+
+    expect($response->getStatusCode())->toBe(400)
+        ->and($code)->not->toBeNull()
+        ->and($code->status)->toBe('active')
+        ->and($code->getMeta('attempts'))->toBeNull()
+        ->and(User::find('user-link')->email)->toBe('link@example.test')
+        ->and(User::find('user-link')->email_verified_at)->toBeNull()
+        ->and(password_verify('old-password', User::find('user-link')->password))->toBeTrue();
+})->with('link flows')->with([
+    'integer code'  => [['link' => 'link-code', 'code' => 123456]],
+    'zero code'     => [['link' => 'link-code', 'code' => 0]],
+    'boolean code'  => [['link' => 'link-code', 'code' => true]],
+    'array code'    => [['link' => 'link-code', 'code' => ['123456']]],
+    'missing code'  => [['link' => 'link-code']],
+    'integer link'  => [['link' => 0, 'code' => '123456']],
+    'boolean link'  => [['link' => true, 'code' => '123456']],
+    'array link'    => [['link' => ['link-code'], 'code' => '123456']],
+]);
+
+test('public link flows lock a code after the allowed wrong attempts', function (string $flow, int $limit, string $wrong, string $locked) {
+    $capsule = auth_controller_verification_code_database();
+    $call    = auth_controller_link_flow($capsule, $flow);
+
+    foreach (range(1, $limit - 1) as $guess) {
+        expect($call(['link' => 'link-code', 'code' => '000000'])->getData(true))->toBe(['errors' => [$wrong]]);
+    }
+
+    // The guess that uses up the attempts already says what to do next.
+    expect($call(['link' => 'link-code', 'code' => '000000'])->getData(true))->toBe(['errors' => [$locked]]);
+
+    $code = VerificationCode::where('uuid', 'link-code')->first();
+
+    expect($code->status)->toBe(VerificationCode::STATUS_LOCKED)
+        ->and($code->getMeta('attempts'))->toBe($limit)
+        // The right code no longer works once the row is locked, and further guesses aren't counted.
+        ->and($call(['link' => 'link-code', 'code' => '123456'])->getData(true))->toBe(['errors' => [$locked]])
+        ->and(VerificationCode::where('uuid', 'link-code')->first()->getMeta('attempts'))->toBe($limit)
+        ->and(User::find('user-link')->email)->toBe('link@example.test')
+        ->and(User::find('user-link')->email_verified_at)->toBeNull()
+        ->and(password_verify('old-password', User::find('user-link')->password))->toBeTrue();
+})->with([
+    // Password reset keeps its own limit of three and one answer for every failure.
+    'reset password'               => ['reset password', 3, 'Invalid password reset request!', 'Invalid password reset request!'],
+    'confirm email change'         => ['confirm email change', VerificationCode::MAX_ATTEMPTS, 'Invalid email change request!', 'Too many wrong codes. Change your email address again from your account to get a new code.'],
+    'confirm contact verification' => ['confirm contact verification', VerificationCode::MAX_ATTEMPTS, 'This verification link is invalid or has expired.', 'Too many wrong codes. Ask your administrator to send a new verification request.'],
+]);
+
+test('public link flows read and count a guess inside one transaction', function (string $flow) {
+    $capsule = auth_controller_verification_code_database();
+    $call    = auth_controller_link_flow($capsule, $flow);
+    $seen    = [];
+    $capsule->getConnection()->beforeExecuting(function (string $sql, array $bindings, $connection) use (&$seen) {
+        if (str_contains($sql, 'verification_codes')) {
+            $seen[] = [strtok(ltrim($sql), ' '), $connection->transactionLevel()];
+        }
+    });
+
+    $call(['link' => 'link-code', 'code' => '000000']);
+
+    // The read of the code (locked FOR UPDATE on MySQL; SQLite's grammar drops the clause)
+    // and the write of its attempt count share one transaction, so parallel guesses queue
+    // on the row instead of each reading the same count.
+    expect($seen)->toBe([['select', 1], ['update', 1]])
+        ->and(VerificationCode::where('uuid', 'link-code')->first()->getMeta('attempts'))->toBe(1);
+})->with('link flows');
+
+test('public link flows still accept the right code after a wrong guess', function (string $flow) {
+    $capsule = auth_controller_verification_code_database();
+    $call    = auth_controller_link_flow($capsule, $flow);
+
+    expect($call(['link' => 'link-code', 'code' => '000000'])->getStatusCode())->toBe(400)
+        ->and(VerificationCode::where('uuid', 'link-code')->first()->getMeta('attempts'))->toBe(1)
+        ->and($call(['link' => 'link-code', 'code' => '123456'])->getStatusCode())->toBe(200);
+})->with('link flows');
+
+test('confirm contact verification only redeems codes from an administrator request', function () {
+    $capsule = auth_controller_verification_code_database();
+    auth_controller_link_flow($capsule, 'confirm email change');
+    auth_controller_verification_code_insert($capsule, [
+        'uuid'         => 'signup-code',
+        'subject_uuid' => 'user-link',
+        'subject_type' => User::class,
+        'code'         => '123456',
+        'for'          => 'email_verification',
+        'meta'         => json_encode(['source' => 'signup']),
+    ]);
+
+    $response = (new AuthController())->confirmContactVerification(auth_controller_verification_code_request(['link' => 'signup-code', 'code' => '123456']));
+
+    expect($response->getData(true))->toBe(['errors' => ['This verification link is invalid or has expired.']])
+        ->and(User::find('user-link')->email_verified_at)->toBeNull();
+});
+
+test('validate verification code refuses an id or purpose that is not a string', function (array $input) {
+    $capsule = auth_controller_verification_code_database();
+    auth_controller_verification_code_insert($capsule, ['uuid' => '5-code']);
+
+    $response = (new AuthController())->validateVerificationCode(auth_controller_verification_code_request($input));
+
+    expect($response->getData(true))->toBe(['is_valid' => false, 'id' => null]);
+})->with([
+    'integer id'    => [['id' => 5]],
+    'zero id'       => [['id' => 0]],
+    'boolean id'    => [['id' => true]],
+    'array id'      => [['id' => ['5-code']]],
+    'missing id'    => [[]],
+    'array purpose' => [['id' => '5-code', 'for' => ['password_reset']]],
+]);

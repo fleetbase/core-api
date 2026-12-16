@@ -2,8 +2,6 @@
 
 namespace Fleetbase\Http\Requests;
 
-use Illuminate\Contracts\Validation\Validator;
-
 class LoginRequest extends FleetbaseRequest
 {
     /**
@@ -14,22 +12,6 @@ class LoginRequest extends FleetbaseRequest
     public function authorize()
     {
         return true;
-    }
-
-    protected function failedValidation(Validator $validator)
-    {
-        $errors   = $validator->errors();
-        $response = [
-            'errors' => [$errors->first()],
-        ];
-        // if more than one error display the others
-        if ($errors->count() > 1) {
-            $response['errors'] = collect($errors->all())
-                ->values()
-                ->toArray();
-        }
-
-        return response()->json($response, 422);
     }
 
     /**
@@ -44,7 +26,9 @@ class LoginRequest extends FleetbaseRequest
             // an identity exists in the database enables user enumeration attacks.
             // Validation of identity existence is handled in the controller with
             // a generic error message to prevent information leakage.
-            'identity' => ['required'],
+            // A string only: MySQL compares anything else with these columns by numeric cast,
+            // so 0 would match every email address that doesn't start with a digit.
+            'identity' => ['required', 'string'],
             'password' => ['required'],
         ];
     }
@@ -58,6 +42,7 @@ class LoginRequest extends FleetbaseRequest
     {
         return [
             'identity.required' => 'An email address or phone number is required.',
+            'identity.string'   => 'Enter your email address or phone number as text.',
             'password.required' => 'A password is required.',
         ];
     }

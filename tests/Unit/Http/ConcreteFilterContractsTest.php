@@ -13,6 +13,7 @@ use Fleetbase\Http\Filter\ChatReceiptFilter;
 use Fleetbase\Http\Filter\CommentFilter;
 use Fleetbase\Http\Filter\CompanyFilter;
 use Fleetbase\Http\Filter\DashboardFilter;
+use Fleetbase\Http\Filter\DashboardWidgetFilter;
 use Fleetbase\Http\Filter\FileFilter;
 use Fleetbase\Http\Filter\GroupFilter;
 use Fleetbase\Http\Filter\NotificationFilter;
@@ -24,6 +25,7 @@ use Fleetbase\Http\Filter\ScheduleExceptionFilter;
 use Fleetbase\Http\Filter\ScheduleFilter;
 use Fleetbase\Http\Filter\ScheduleItemFilter;
 use Fleetbase\Http\Filter\ScheduleTemplateFilter;
+use Fleetbase\Http\Filter\TemplateFilter;
 use Fleetbase\Http\Filter\UserFilter;
 use Fleetbase\Http\Filter\WebhookEndpointFilter;
 use Fleetbase\Http\Filter\WebhookRequestLogFilter;
@@ -37,6 +39,7 @@ use Fleetbase\Models\ChatReceipt;
 use Fleetbase\Models\Comment;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\Dashboard;
+use Fleetbase\Models\DashboardWidget;
 use Fleetbase\Models\File;
 use Fleetbase\Models\Group;
 use Fleetbase\Models\Notification;
@@ -46,6 +49,7 @@ use Fleetbase\Models\Role;
 use Fleetbase\Models\ScheduleException;
 use Fleetbase\Models\ScheduleItem;
 use Fleetbase\Models\ScheduleTemplate;
+use Fleetbase\Models\Template;
 use Fleetbase\Models\User;
 use Fleetbase\Models\WebhookEndpoint;
 use Fleetbase\Support\Find;
@@ -347,6 +351,24 @@ function concrete_filter_database(): Capsule
         $table->string('name')->nullable();
         $table->text('description')->nullable();
         $table->string('slug')->nullable();
+        $table->softDeletes();
+    });
+
+    $schema->create('dashboard_widgets', function ($table) {
+        $table->string('uuid')->primary();
+        $table->string('dashboard_uuid')->nullable();
+        $table->string('name')->nullable();
+        $table->string('component')->nullable();
+        $table->softDeletes();
+    });
+
+    $schema->create('templates', function ($table) {
+        $table->string('uuid')->primary();
+        $table->string('public_id')->nullable();
+        $table->string('company_uuid')->nullable();
+        $table->string('name')->nullable();
+        $table->boolean('is_system')->default(false);
+        $table->boolean('is_public')->default(false);
         $table->softDeletes();
     });
 
@@ -1272,4 +1294,35 @@ it('searches organization identity and owner details without escaping the tenant
         }
     });
     expect((new CompanyFilter($request))->apply(Company::query())->pluck('uuid')->all())->toBe(['owned']);
+});
+
+test('template filter lists the company own templates plus system and public ones', function () {
+    $capsule = concrete_filter_database();
+    $capsule->getConnection('mysql')->table('templates')->insert([
+        ['uuid' => 'template-own', 'company_uuid' => 'company-1', 'name' => 'Own', 'is_system' => false, 'is_public' => false],
+        ['uuid' => 'template-other', 'company_uuid' => 'company-2', 'name' => 'Other private', 'is_system' => false, 'is_public' => false],
+        ['uuid' => 'template-public', 'company_uuid' => 'company-2', 'name' => 'Other public', 'is_system' => false, 'is_public' => true],
+        ['uuid' => 'template-system', 'company_uuid' => null, 'name' => 'System', 'is_system' => true, 'is_public' => false],
+    ]);
+
+    expect(concrete_filter_uuids(TemplateFilter::class, Template::class, [], 'int/v1/templates'))->toBe(['template-own', 'template-public', 'template-system'])
+        ->and(concrete_filter_uuids(TemplateFilter::class, Template::class, [], 'v1/templates'))->toBe(['template-own', 'template-public', 'template-system'])
+        ->and(ltrim(Find::httpFilterForModel(new Template()), '\\'))->toBe(TemplateFilter::class);
+});
+
+test('dashboard widget filter lists only widgets on dashboards of the session company', function () {
+    $capsule = concrete_filter_database();
+    $capsule->getConnection('mysql')->table('dashboards')->insert([
+        ['uuid' => 'dashboard-own', 'user_uuid' => 'user-1', 'company_uuid' => 'company-1', 'name' => 'Own'],
+        ['uuid' => 'dashboard-other', 'user_uuid' => 'user-9', 'company_uuid' => 'company-2', 'name' => 'Other'],
+    ]);
+    $capsule->getConnection('mysql')->table('dashboard_widgets')->insert([
+        ['uuid' => 'widget-own', 'dashboard_uuid' => 'dashboard-own', 'name' => 'Own widget', 'component' => 'metric'],
+        ['uuid' => 'widget-other', 'dashboard_uuid' => 'dashboard-other', 'name' => 'Other widget', 'component' => 'metric'],
+        ['uuid' => 'widget-orphan', 'dashboard_uuid' => null, 'name' => 'Orphan widget', 'component' => 'metric'],
+    ]);
+
+    expect(concrete_filter_uuids(DashboardWidgetFilter::class, DashboardWidget::class, [], 'int/v1/dashboard-widgets'))->toBe(['widget-own'])
+        ->and(concrete_filter_uuids(DashboardWidgetFilter::class, DashboardWidget::class, [], 'v1/dashboard-widgets'))->toBe(['widget-own'])
+        ->and(ltrim(Find::httpFilterForModel(new DashboardWidget()), '\\'))->toBe(DashboardWidgetFilter::class);
 });

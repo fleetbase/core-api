@@ -205,7 +205,7 @@ namespace {
             'related'           => ['order_1'],
             'query_params'      => ['status' => 'created'],
             'request_headers'   => [
-                'Authorization' => 'Bearer token-value',
+                'Authorization' => 'Bearer [redacted]',
                 'X-Request-Id'  => 'request-1',
             ],
             'request_body'      => ['name' => 'Order 1', 'status' => 'created'],
@@ -379,5 +379,19 @@ namespace {
         expect(LogApiRequest::getSession())->toBe('sandbox')
             ->and((new LogApiRequest(['method' => 'GET'], 'sandbox'))->payload)->toBe(['method' => 'GET'])
             ->and((new LogApiRequest(['method' => 'GET'], 'sandbox'))->dbConnection)->toBe('sandbox');
+    });
+
+    it('stores request logs without the credentials that came with the request', function () {
+        expect(Fleetbase\Support\CredentialRedactor::headers(['authorization' => ['Basic abc123'], 'Cookie' => 'fleetbase_session=xyz', 'X-Request-Id' => 'r-1']))
+            ->toBe(['authorization' => ['Basic [redacted]'], 'Cookie' => '[redacted]', 'X-Request-Id' => 'r-1'])
+            ->and(Fleetbase\Support\CredentialRedactor::fields(['user' => ['password' => 'pw', 'email' => 'a@b.test'], 'token' => '', 'items' => [['secret' => 's']]]))
+            ->toBe(['user' => ['password' => '[redacted]', 'email' => 'a@b.test'], 'token' => '', 'items' => [['secret' => '[redacted]']]])
+            ->and(Fleetbase\Support\CredentialRedactor::rawJson('{"password":"pw"}'))->toBe('{"password":"[redacted]"}')
+            ->and(Fleetbase\Support\CredentialRedactor::rawJson('not json'))->toBe('not json')
+            // Nothing to redact in a missing or empty value: it is kept as it is
+            ->and(Fleetbase\Support\CredentialRedactor::headers(null))->toBeNull()
+            ->and(Fleetbase\Support\CredentialRedactor::headers('Authorization: Bearer abc'))->toBe('Authorization: Bearer abc')
+            ->and(Fleetbase\Support\CredentialRedactor::rawJson(null))->toBeNull()
+            ->and(Fleetbase\Support\CredentialRedactor::rawJson(''))->toBe('');
     });
 }

@@ -3,6 +3,7 @@
 use Fleetbase\Exceptions\FleetbaseRequestValidationException;
 use Fleetbase\Http\Filter\Filter;
 use Fleetbase\Models\Model;
+use Fleetbase\Traits\HasApiControllerBehavior;
 use Fleetbase\Traits\HasApiModelBehavior;
 use Fleetbase\Traits\HasApiModelCache;
 use Illuminate\Database\Capsule\Manager as Capsule;
@@ -244,6 +245,72 @@ class HasApiModelBehaviorTestFilter extends Filter
         if ($status) {
             $this->builder->where('status', $status);
         }
+    }
+}
+
+/** A filter that owns tenant scoping and widens it to shared records with no company, like RoleFilter. */
+class HasApiModelBehaviorTenantFilter extends Filter
+{
+    public function queryForInternal(): void
+    {
+        $this->builder->where(function ($query) {
+            $query->where('company_uuid', $this->session->get('company'))->orWhereNull('company_uuid');
+        });
+    }
+}
+
+class HasApiModelBehaviorTenantFilteredRecord extends HasApiModelBehaviorRecord
+{
+    public function getFilter(): string
+    {
+        return HasApiModelBehaviorTenantFilter::class;
+    }
+}
+
+/** A filter with a parameter method that adds a top-level orWhere and no tenant method. */
+class HasApiModelBehaviorOrWhereFilter extends Filter
+{
+    public function either(?string $status): void
+    {
+        $this->builder->where('amount', '>', 0)->orWhere('status', $status);
+    }
+}
+
+class HasApiModelBehaviorOrWhereFilteredRecord extends HasApiModelBehaviorRecord
+{
+    public function getFilter(): string
+    {
+        return HasApiModelBehaviorOrWhereFilter::class;
+    }
+}
+
+/** A controller whose before hooks change the input by reference, as fleetops' ContactController does. */
+class HasApiModelBehaviorHookController
+{
+    use HasApiControllerBehavior;
+
+    public array $seen = [];
+
+    public function onBeforeCreate(Request $request, array &$input): void
+    {
+        unset($input['user_uuid']);
+        $input['status'] = 'set-by-create-hook';
+    }
+
+    public function onBeforeUpdate(Request $request, $record, array &$input): void
+    {
+        unset($input['user_uuid']);
+        $input['status'] = 'set-by-update-hook';
+    }
+
+    public function onAfterUpdate(Request $request, $record, array $input): void
+    {
+        $this->seen = $input;
+    }
+
+    public function callback(string $name): ?Closure
+    {
+        return $this->getControllerCallback($name);
     }
 }
 
@@ -1372,4 +1439,166 @@ test('api model behavior orders by sort keys registered at runtime', function ()
         ->and($ascending->toSql())->toContain('order by "name" asc')->not->toContain('reference_number')
         ->and($descending->toSql())->toContain('order by "name" desc')
         ->and($unusual->toSql())->toContain('order by "name" asc')->toContain('"amount" desc');
+});
+
+function has_api_model_behavior_fast_paginate(): void
+{
+    EloquentBuilder::macro('fastPaginate', function (int $perPage = 15, array $columns = ['*']) {
+        $total = $this->count();
+        $items = $this->limit($perPage)->get($columns)->all();
+
+        return new class($items, $total) {
+            public function __construct(private array $items, private int $total)
+            {
+            }
+
+            public function items(): array
+            {
+                return $this->items;
+            }
+
+            public function total(): int
+            {
+                return $this->total;
+            }
+        };
+    });
+}
+
+function has_api_model_behavior_seed_shared_record(Capsule $capsule): void
+{
+    $capsule->getConnection('mysql')->table('api_model_behavior_records')->insert([
+        'uuid'         => 'record-shared',
+        'public_id'    => 'record_shared',
+        'company_uuid' => null,
+        'name'         => 'Shared',
+        'status'       => 'active',
+        'amount'       => 5,
+        'created_at'   => '2026-07-18 13:00:00',
+        'updated_at'   => '2026-07-18 13:00:00',
+    ]);
+}
+
+test('list queries are scoped to the session company when the model has no filter', function () {
+    $capsule = has_api_model_behavior_database();
+    has_api_model_behavior_seed_records($capsule);
+    has_api_model_behavior_seed_shared_record($capsule);
+    has_api_model_behavior_fast_paginate();
+    session(['user' => 'session-user', 'company' => 'company-a']);
+
+    $model = new HasApiModelBehaviorRecord();
+
+    $public   = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100]));
+    $internal = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/int/v1/records'));
+    $fastPath = $model->searchBuilder(has_api_model_behavior_request([], '/int/v1/records'))->pluck('uuid')->all();
+    $search   = $model->searchRecordFromRequest(has_api_model_behavior_request([], '/int/v1/records'));
+    // Asking for the other company by parameter returns nothing rather than its records.
+    $probe    = $model->queryFromRequest(has_api_model_behavior_request(['company_uuid' => 'company-b'], '/int/v1/records'));
+
+    expect($public->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
+        ->and(collect($internal->items())->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
+        ->and($internal->total())->toBe(2)
+        ->and($fastPath)->toEqualCanonicalizing(['record-1', 'record-2'])
+        ->and(collect($search->items())->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
+        ->and($probe->items())->toBe([]);
+});
+
+test('list queries keep their results when no session company is set', function () {
+    $capsule = has_api_model_behavior_database();
+    has_api_model_behavior_seed_records($capsule);
+
+    $results = (new HasApiModelBehaviorRecord())->queryFromRequest(has_api_model_behavior_request(['limit' => 100]));
+
+    expect($results->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2', 'record-3']);
+});
+
+test('cached list queries are scoped to the session company', function () {
+    $capsule = has_api_model_behavior_database();
+    has_api_model_behavior_seed_records($capsule);
+    config(['api.cache.enabled' => true]);
+    session(['user' => 'session-user', 'company' => 'company-b']);
+
+    $request = has_api_model_behavior_request(['limit' => 100]);
+    $request->setLaravelSession(new Store('api-model-cache', new ArraySessionHandler(120)));
+    $request->session()->put('company', 'company-b');
+
+    $results = (new HasApiModelBehaviorCachedRecord())->queryFromRequest($request);
+
+    expect($results->pluck('uuid')->all())->toBe(['record-3']);
+});
+
+test('a filter that scopes tenants itself decides the list scope for internal requests', function () {
+    $capsule = has_api_model_behavior_database();
+    has_api_model_behavior_seed_records($capsule);
+    has_api_model_behavior_seed_shared_record($capsule);
+    has_api_model_behavior_fast_paginate();
+    session(['user' => 'session-user', 'company' => 'company-a']);
+
+    $model = new HasApiModelBehaviorTenantFilteredRecord();
+
+    // Internal: the filter's queryForInternal() applies, shared records included.
+    $internal = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/int/v1/records'));
+    // Public API: the filter has no queryForPublic(), so the default clause applies.
+    $public   = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/v1/records'));
+
+    // Neither an internal nor a public API route: no filter method runs, so the default clause applies.
+    $other    = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/api/v1/records'));
+
+    expect(collect($internal->items())->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2', 'record-shared'])
+        ->and($public->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
+        ->and($other->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2']);
+});
+
+test('a filter without a tenant method gets the default clause and cannot widen it with orWhere', function () {
+    $capsule = has_api_model_behavior_database();
+    has_api_model_behavior_seed_records($capsule);
+    has_api_model_behavior_fast_paginate();
+    session(['user' => 'session-user', 'company' => 'company-a']);
+
+    $plain   = (new HasApiModelBehaviorFilteredRecord())->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/int/v1/records'));
+    // Ungrouped, `amount > 0 or (status = ? and company_uuid = ?)` would return company-b's record-3.
+    $orWhere = (new HasApiModelBehaviorOrWhereFilteredRecord())->queryFromRequest(has_api_model_behavior_request(['either' => 'active', 'limit' => 100], '/int/v1/records'));
+
+    // Applied straight to a builder (as for wheres added by directives, outside a scope's own grouping).
+    $model   = new HasApiModelBehaviorRecord();
+    $builder = $model->applyListTenantScope(
+        has_api_model_behavior_request([], '/int/v1/records'),
+        HasApiModelBehaviorRecord::query()->where('amount', '>', 0)->orWhere('status', 'active')
+    );
+
+    expect(collect($plain->items())->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
+        ->and(collect($orWhere->items())->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
+        ->and($builder->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2']);
+});
+
+test('controller before hooks change the input records are created and updated from', function () {
+    $capsule = has_api_model_behavior_database();
+    has_api_model_behavior_seed_records($capsule);
+    session(['user' => 'session-user', 'company' => 'company-a']);
+
+    $controller = new HasApiModelBehaviorHookController();
+    $model      = new HasApiModelBehaviorRecord();
+
+    $created = $model->createRecordFromRequest(has_api_model_behavior_request([
+        'uuid'      => 'record-hooked',
+        'public_id' => 'record_hooked',
+        'name'      => 'Hooked',
+        'user_uuid' => 'other-company-user',
+    ], method: 'POST'), $controller->callback('onBeforeCreate'), null, ['return_object' => true]);
+
+    $updated = $model->updateRecordFromRequest(has_api_model_behavior_request([
+        'name'      => 'Hooked update',
+        'user_uuid' => 'other-company-user',
+    ], method: 'PATCH'), 'record-1', $controller->callback('onBeforeUpdate'), $controller->callback('onAfterUpdate'));
+
+    // The hook unset user_uuid; before the fix the request's value was saved.
+    expect($created->user_uuid)->toBeNull()
+        ->and($created->status)->toBe('set-by-create-hook')
+        ->and($updated->user_uuid)->toBe('user-a')
+        ->and($updated->status)->toBe('set-by-update-hook')
+        ->and($updated->name)->toBe('Hooked update')
+        // A by-value after hook still receives the input as the before hook left it.
+        ->and($controller->seen)->not->toHaveKey('user_uuid')
+        ->and($controller->seen['status'])->toBe('set-by-update-hook')
+        ->and($controller->callback('missingHook'))->toBeNull();
 });

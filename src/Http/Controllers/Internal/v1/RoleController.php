@@ -6,6 +6,7 @@ use Fleetbase\Exceptions\FleetbaseRequestValidationException;
 use Fleetbase\Http\Controllers\FleetbaseController;
 use Fleetbase\Models\Permission;
 use Fleetbase\Models\Policy;
+use Fleetbase\Support\Auth;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -37,6 +38,11 @@ class RoleController extends FleetbaseController
         $roleName = strtolower($request->input('role.name', ''));
         if ($roleName === 'administrator' || Str::startsWith($roleName, 'admin')) {
             return response()->error('Creating a role with name "Administrator" or a role name that starts with "Admin" is prohibited, as the name is system reserved.');
+        }
+
+        // The caller may only put permissions and policies they hold themselves into a role
+        if ($denied = $this->denyGrantEscalation($request)) {
+            return $denied;
         }
 
         try {
@@ -73,6 +79,11 @@ class RoleController extends FleetbaseController
     {
         try {
             $record = $this->model->updateRecordFromRequest($request, $id, function ($request, &$role) {
+                // Checked before anything on the role changes; a refusal is returned as is
+                if ($denied = $this->denyGrantEscalation($request, $role)) {
+                    return $denied;
+                }
+
                 // Sync Permissions
                 if ($request->isArray('role.permissions')) {
                     $permissions = Permission::whereIn('id', $request->inputArray('role.permissions'))->get();
@@ -86,6 +97,10 @@ class RoleController extends FleetbaseController
                 }
             });
 
+            if ($record instanceof \Illuminate\Http\JsonResponse) {
+                return $record;
+            }
+
             return ['role' => new $this->resource($record)];
         } catch (FleetbaseRequestValidationException $e) {
             return response()->error($e->getErrors());
@@ -94,6 +109,25 @@ class RoleController extends FleetbaseController
         } catch (\Exception $e) {
             return response()->error($e->getMessage());
         }
+    }
+
+    /**
+     * Refuse a request that puts permissions or policies the caller does not hold into a
+     * role ({@see Auth::grantRefusal()}). Only what is being added counts.
+     */
+    protected function denyGrantEscalation(Request $request, $role = null): ?\Illuminate\Http\JsonResponse
+    {
+        $permissions = $request->isArray('role.permissions') ? Permission::whereIn('id', $request->inputArray('role.permissions'))->get() : collect();
+        $policies    = $request->isArray('role.policies') ? $this->getAssignablePolicies($request->inputArray('role.policies')) : collect();
+
+        if ($role) {
+            $permissions = $permissions->whereNotIn('id', collect($role->permissions)->pluck('id'));
+            $policies    = $policies->whereNotIn('id', collect($role->policies)->pluck('id'));
+        }
+
+        $refusal = Auth::grantRefusal(Auth::getUserFromSession($request), $permissions, $policies);
+
+        return $refusal ? response()->error($refusal, 403) : null;
     }
 
     /**

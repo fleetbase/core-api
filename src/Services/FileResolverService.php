@@ -2,10 +2,11 @@
 
 namespace Fleetbase\Services;
 
+use Fleetbase\Exceptions\RemoteFetchException;
 use Fleetbase\Models\File;
+use Fleetbase\Support\SafeRemoteFetch;
 use Fleetbase\Support\Utils;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -26,7 +27,7 @@ class FileResolverService
      * - UploadedFile instances (direct file uploads)
      * - Base64 encoded strings (data URIs)
      * - File public IDs (e.g., 'file_390jd2')
-     * - Remote URLs (will download and store)
+     * - Remote image URLs on public hosts (downloaded safely and stored)
      *
      * @param mixed       $file The file input to resolve
      * @param string|null $path The storage path prefix (default: 'uploads')
@@ -141,6 +142,12 @@ class FileResolverService
     /**
      * Resolve a file from a remote URL by downloading it.
      *
+     * Only public http(s) images are accepted: the download goes through
+     * SafeRemoteFetch (no private/internal addresses, pinned DNS, at most 3
+     * vetted redirects, size cap), and the stored extension and content type
+     * come from the detected image type, never from the URL or the upstream
+     * Content-Type header. Anything refused is logged and resolves to null.
+     *
      * @param string      $url  The remote URL
      * @param string      $path The storage path prefix
      * @param string|null $disk The storage disk
@@ -150,42 +157,30 @@ class FileResolverService
         $disk = $disk ?? config('filesystems.default');
 
         try {
-            // Download the file
-            $response = Http::timeout(30)->get($url);
+            $image = $this->remoteFetcher()->fetchImage($url);
 
-            if (!$response->successful()) {
-                Log::warning('Failed to download file from URL', [
-                    'url'    => $url,
-                    'status' => $response->status(),
-                ]);
-
-                return null;
-            }
-
-            // Extract filename from URL or generate one
-            $filename = $this->extractFilenameFromUrl($url);
+            $filename = File::randomFileName($image->extension);
             $path     = rtrim($path, '/');
             $fullPath = $path . '/' . $filename;
 
-            // Store the file content
-            Storage::disk($disk)->put($fullPath, $response->body());
+            Storage::disk($disk)->put($fullPath, $image->body);
 
-            // Determine content type
-            $contentType = $response->header('Content-Type') ?? 'application/octet-stream';
-
-            // Get file size
-            $fileSize = $response->header('Content-Length') ?: strlen($response->body());
-
-            // Create the file record
             return File::create([
                 'company_uuid'      => session('company'),
                 'uploader_uuid'     => auth()->id(),
                 'disk'              => $disk,
                 'path'              => $fullPath,
-                'original_filename' => $filename,
-                'content_type'      => $contentType,
-                'file_size'         => $fileSize,
+                'original_filename' => $this->originalFilenameFor($url, $image->extension),
+                'content_type'      => $image->contentType,
+                'file_size'         => $image->size(),
             ]);
+        } catch (RemoteFetchException $e) {
+            $context = ['url' => $url, 'reason' => $e->getMessage()];
+            if ($e->status() !== null) {
+                $context['status'] = $e->status();
+            }
+
+            Log::warning($e->status() !== null ? 'Failed to download file from URL' : 'Refused to download file from URL', $context);
         } catch (\Exception $e) {
             Log::error('Failed to download file from URL', [
                 'url'   => $url,
@@ -198,45 +193,22 @@ class FileResolverService
     }
 
     /**
-     * Extract a filename from a URL.
-     *
-     * @param string $url The URL
-     *
-     * @return string The extracted or generated filename
+     * The fetcher used for remote URLs (overridable in tests).
      */
-    protected function extractFilenameFromUrl(string $url): string
+    protected function remoteFetcher(): SafeRemoteFetch
     {
-        $path     = parse_url($url, PHP_URL_PATH);
-        $filename = basename($path);
-
-        // If no valid filename, generate one
-        if (empty($filename) || !Str::contains($filename, '.')) {
-            $extension = $this->guessExtensionFromUrl($url);
-            $filename  = File::randomFileName($extension);
-        }
-
-        return $filename;
+        return SafeRemoteFetch::fromConfig();
     }
 
     /**
-     * Guess file extension from URL or content type.
-     *
-     * @param string $url The URL
-     *
-     * @return string The guessed extension (default: 'bin')
+     * A display filename: the URL's base name with the detected image extension.
      */
-    protected function guessExtensionFromUrl(string $url): string
+    protected function originalFilenameFor(string $url, string $extension): string
     {
-        // Try to get extension from URL path
-        $path      = parse_url($url, PHP_URL_PATH);
-        $extension = pathinfo($path, PATHINFO_EXTENSION);
+        $name = pathinfo(basename((string) parse_url($url, PHP_URL_PATH)), PATHINFO_FILENAME);
+        $name = Str::limit(trim(preg_replace('/[^A-Za-z0-9._ -]+/', '-', urldecode($name)), '.- '), 100, '');
 
-        if (!empty($extension)) {
-            return $extension;
-        }
-
-        // Default to binary file
-        return 'bin';
+        return ($name === '' ? 'image' : $name) . '.' . $extension;
     }
 
     /**

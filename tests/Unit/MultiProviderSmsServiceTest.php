@@ -1148,3 +1148,72 @@ test('aws sns sms service can construct a configured client lazily', function ()
     expect($client->invoke($service))->toBeInstanceOf(SnsClient::class)
         ->and($client->invoke($service))->toBe($client->invoke($service));
 });
+
+test('sms service sends through a provider registered by an extension', function () {
+    $sent = [];
+    SmsService::registerProvider('acme', 'Acme SMS', function (string $to, string $text, array $options) use (&$sent) {
+        $sent[] = compact('to', 'text', 'options');
+
+        return ['success' => true, 'message_id' => 'acme-1'];
+    }, fn () => false);
+    SmsService::registerProvider('acme-bool', 'Acme Bool', fn () => true);
+
+    try {
+        config()->set('sms.routing_rules', ['+77' => 'acme']);
+
+        $routed   = (new SmsService())->send('+7 701 234 5678', 'Routed', ['unique_id' => 'ref-1']);
+        $explicit = (new SmsService())->send('+15551234567', 'Explicit', [], 'acme');
+        $boolean  = (new SmsService())->send('+15551234567', 'Boolean', [], 'acme-bool');
+        $listed   = (new SmsService())->getAvailableProviders();
+
+        expect($routed)->toMatchArray(['success' => true, 'message_id' => 'acme-1', 'provider' => 'acme'])
+            ->and($explicit['provider'])->toBe('acme')
+            ->and($sent[0]['to'])->toBe('+77012345678')
+            ->and($sent[0]['text'])->toBe('Routed')
+            ->and($sent[0]['options']['unique_id'])->toBe('ref-1')
+            ->and($boolean)->toBe(['success' => true, 'provider' => 'acme-bool'])
+            ->and($listed['acme'])->toBe(['name' => 'Acme SMS', 'available' => false])
+            ->and($listed['acme-bool'])->toBe(['name' => 'Acme Bool', 'available' => true])
+            ->and(SmsService::hasProvider('acme'))->toBeTrue()
+            ->and(SmsService::hasProvider(SmsService::PROVIDER_TWILIO))->toBeTrue();
+    } finally {
+        SmsService::forgetProvider('acme');
+        SmsService::forgetProvider('acme-bool');
+    }
+
+    expect(SmsService::hasProvider('acme'))->toBeFalse()
+        ->and(fn () => (new SmsService())->send('+15551234567', 'Gone', [], 'acme'))
+        ->toThrow(InvalidArgumentException::class, 'Unsupported SMS provider: acme');
+});
+
+test('sms service refuses to register a built-in or empty provider key', function (string $key) {
+    expect(fn () => SmsService::registerProvider($key, 'Shadow', fn () => ['success' => true]))
+        ->toThrow(InvalidArgumentException::class);
+})->with([SmsService::PROVIDER_TWILIO, SmsService::PROVIDER_CUSTOM_HTTP, '']);
+
+test('sms service static send resolves the service through the container', function () {
+    $fake = new class extends SmsService {
+        public array $calls = [];
+
+        public function send(string $to, string $text, array $options = [], ?string $provider = null): array
+        {
+            $this->calls[] = [$to, $text, $provider];
+
+            return ['success' => true, 'provider' => 'bound'];
+        }
+    };
+    Container::getInstance()->instance(SmsService::class, $fake);
+
+    expect(SmsService::sendSms('+15551234567', 'Bound'))->toBe(['success' => true, 'provider' => 'bound'])
+        ->and($fake->calls)->toBe([['+15551234567', 'Bound', null]]);
+});
+
+test('sms config declares the custom http response paths the service reads', function () {
+    $config = require __DIR__ . '/../../config/sms.php';
+
+    expect($config['providers']['custom_http'])->toMatchArray([
+        'message_id_path' => 'message_id',
+        'status_path'     => 'status',
+        'error_path'      => 'error',
+    ]);
+});

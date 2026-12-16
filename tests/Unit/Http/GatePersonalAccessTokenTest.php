@@ -70,8 +70,25 @@ function gate_personal_access_token_database(): Capsule
     return $capsule;
 }
 
-/** A public API request routed to a core v1 controller, signed with a person's token unless told otherwise. */
-function gate_personal_access_token_request(?string $action, array $parameters = [], bool $personal = true, string $method = 'GET'): Request
+/** A person signing in on the public API: a driver unless told otherwise. */
+function gate_personal_access_token_person(string $type = 'driver', bool $administrator = false): Fleetbase\Models\User
+{
+    $user = new class extends Fleetbase\Models\User {
+        public bool $administrator = false;
+
+        public function hasRole($roles, ?string $guard = null): bool
+        {
+            return $this->administrator && $roles === 'Administrator';
+        }
+    };
+    $user->setRawAttributes(['uuid' => 'driver-user', 'type' => $type]);
+    $user->administrator = $administrator;
+
+    return $user;
+}
+
+/** A public API request routed to a core v1 controller, signed with a person's token (a driver's by default) unless told otherwise. */
+function gate_personal_access_token_request(?string $action, array $parameters = [], bool|Fleetbase\Models\User $personal = true, string $method = 'GET'): Request
 {
     $request = Request::create('/v1/test', $method);
     if ($action !== null) {
@@ -80,7 +97,9 @@ function gate_personal_access_token_request(?string $action, array $parameters =
         $request->setRouteResolver(fn () => $route);
     }
     if ($personal) {
-        Auth::markPersonalAccessToken($request, new PersonalAccessToken());
+        $token = new PersonalAccessToken();
+        $token->setRelation('tokenable', $personal instanceof Fleetbase\Models\User ? $personal : gate_personal_access_token_person());
+        Auth::markPersonalAccessToken($request, $token);
     }
 
     return $request;
@@ -213,4 +232,57 @@ test('the token gate lets a person open download change and delete only files th
         ->and($file('update', 'file_other')->getData(true))->toBe(['error' => 'Only the person who uploaded this file can change or delete it.'])
         ->and($file('delete', 'file_missing')->getData(true))->toBe(['passed' => true])
         ->and($file('create', '')->getData(true))->toBe(['passed' => true]);
+});
+
+test('the token gate keeps the organization key\'s reach to drivers and full administrators', function () {
+    gate_personal_access_token_database();
+    $order  = 'Fleetbase\\FleetOps\\Http\\Controllers\\Api\\v1\\OrderController@delete';
+    $asUser = fn (Fleetbase\Models\User $user, string $action) => gate_personal_access_token_handle(gate_personal_access_token_request($action, ['id' => 'order_1'], $user, 'DELETE'));
+
+    $limitedMember = $asUser(gate_personal_access_token_person('user'), $order);
+    $customer      = $asUser(gate_personal_access_token_person('customer'), $order);
+
+    // The report: a console member with a limited role, using their own sign-in token on the
+    // public API, and a customer's token the same way. Both would get the organization key's reach.
+    expect($limitedMember->getStatusCode())->toBe(403)
+        ->and($limitedMember->getData(true)['error'])->toContain('needs the organization\'s API key')
+        ->and($customer->getStatusCode())->toBe(403)
+        // Drivers are scoped by FleetOps; administrators can do all of it in the console anyway
+        ->and($asUser(gate_personal_access_token_person('driver'), $order)->getData(true))->toBe(['passed' => true])
+        ->and($asUser(gate_personal_access_token_person('admin'), $order)->getData(true))->toBe(['passed' => true])
+        ->and($asUser(gate_personal_access_token_person('user', true), $order)->getData(true))->toBe(['passed' => true])
+        // A customer can't hold the Administrator role
+        ->and($asUser(gate_personal_access_token_person('customer', true), $order)->getStatusCode())->toBe(403);
+});
+
+test('the token gate keeps the organization key\'s reach from a member whose roles cannot be looked up', function () {
+    gate_personal_access_token_database();
+    $member = new class extends Fleetbase\Models\User {
+        public function hasRole($roles, ?string $guard = null): bool
+        {
+            throw new RuntimeException('roles unavailable');
+        }
+    };
+    $member->setRawAttributes(['uuid' => 'driver-user', 'type' => 'user']);
+
+    $response = gate_personal_access_token_handle(gate_personal_access_token_request('Fleetbase\\FleetOps\\Http\\Controllers\\Api\\v1\\OrderController@delete', ['id' => 'order_1'], $member, 'DELETE'));
+
+    expect($response->getStatusCode())->toBe(403)
+        ->and($response->getData(true)['error'])->toContain('needs the organization\'s API key');
+});
+
+test('the token gate leaves anyone\'s own token the routes that act as that person', function () {
+    gate_personal_access_token_database();
+    $member = fn (string $action, array $parameters = []) => gate_personal_access_token_handle(gate_personal_access_token_request($action, $parameters, gate_personal_access_token_person('user')));
+    $v1     = 'Fleetbase\\Http\\Controllers\\Api\\v1\\';
+
+    expect($member($v1 . 'OrganizationController@getCurrent')->getData(true))->toBe(['passed' => true])
+        ->and($member($v1 . 'ChatChannelController@query')->getData(true))->toBe(['passed' => true])
+        ->and($member($v1 . 'FileController@find', ['id' => 'file_own'])->getData(true))->toBe(['passed' => true])
+        ->and($member('Fleetbase\\Http\\Controllers\\SocketAuthController@apiToken')->getData(true))->toBe(['passed' => true])
+        // Still only their own files, and still no webhook endpoints
+        ->and($member($v1 . 'FileController@find', ['id' => 'file_other'])->getStatusCode())->toBe(403)
+        ->and($member($v1 . 'WebhookEndpointController@query')->getStatusCode())->toBe(403)
+        // A request the gate can't place on a route is refused rather than let through
+        ->and($member('closure')->getStatusCode())->toBe(403);
 });

@@ -244,4 +244,55 @@ class ComputedColumnValidatorTest extends TestCase
         $this->assertContains('*', $operators);
         $this->assertContains('/', $operators);
     }
+
+    /** @test */
+    public function itAcceptsAQuoteWrittenTwiceInsideText()
+    {
+        $result = $this->validator->validate("CONCAT(name, ' it''s ', id)", 'test_table');
+
+        $this->assertTrue($result['valid'], implode('; ', $result['errors']));
+    }
+
+    /** @test */
+    public function itRejectsBackslashesSoTextIsReadTheSameWayMysqlReadsIt()
+    {
+        // A backslash-escaped quote used to end the validator's view of the text early while
+        // MySQL kept reading, so SQL after it was never checked.
+        $result = $this->validator->validate("CONCAT('a\\'', (SELECT id), '')", 'test_table');
+
+        $this->assertFalse($result['valid']);
+        $this->assertStringContainsString('Backslashes are not allowed', implode('; ', $result['errors']));
+    }
+
+    /** @test */
+    public function itRejectsNestedQueries()
+    {
+        foreach (['(SELECT id)', 'CONCAT(name, (SELECT id))', 'IFNULL((SELECT name), name)'] as $expression) {
+            $this->assertFalse($this->validator->validate($expression, 'test_table')['valid'], $expression);
+        }
+    }
+
+    /** @test */
+    public function itRejectsCommentsOutsideText()
+    {
+        foreach (['/*!50000 name*/', 'amount /* x */ + 1', 'amount --1', "CONCAT('a', name) /*"] as $expression) {
+            $this->assertFalse($this->validator->validate($expression, 'test_table')['valid'], $expression);
+        }
+
+        // Inside text, the same characters are just text
+        $this->assertTrue($this->validator->validate("CONCAT(name, ' /* -- ')", 'test_table')['valid']);
+    }
+
+    /** @test */
+    public function itRejectsCharactersThatAreNotPartOfAnExpression()
+    {
+        foreach (['amount; 1', 'amount # 1', '`amount`', '@x', 'amount || 1', 'amount && 1', "CONCAT(name, 'open)"] as $expression) {
+            $this->assertFalse($this->validator->validate($expression, 'test_table')['valid'], $expression);
+        }
+
+        // The statement separator and the || and && operators are refused by character
+        $this->assertSame(["Character '|' is not allowed outside quoted text."], $this->validator->validate('amount || 1', 'test_table')['errors']);
+        $this->assertSame(["Character '&' is not allowed outside quoted text."], $this->validator->validate('amount && 1', 'test_table')['errors']);
+        $this->assertSame(["Character ';' is not allowed outside quoted text."], $this->validator->validate('amount; 1', 'test_table')['errors']);
+    }
 }

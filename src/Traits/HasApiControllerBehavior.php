@@ -12,6 +12,7 @@ use Fleetbase\Support\Utils;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Redirector;
 use Illuminate\Support\Arr;
@@ -477,6 +478,11 @@ trait HasApiControllerBehavior
             $this->validateRequest($request);
             $record = $this->model->createRecordFromRequest($request, $onBeforeCallback, $onAfterCallback);
 
+            // A before or after hook that returns a JsonResponse ends the request with it.
+            if ($record instanceof JsonResponse) {
+                return $record;
+            }
+
             if (Http::isInternalRequest($request)) {
                 $this->resource::wrap($this->resourceSingularlName);
 
@@ -529,6 +535,11 @@ trait HasApiControllerBehavior
 
             $this->validateRequest($request);
             $record = $this->model->updateRecordFromRequest($request, $id, $onBeforeCallback, $onAfterCallback);
+
+            // A before or after hook that returns a JsonResponse ends the request with it.
+            if ($record instanceof JsonResponse) {
+                return $record;
+            }
 
             if (Http::isInternalRequest($request)) {
                 $this->resource::wrap($this->resourceSingularlName);
@@ -714,6 +725,11 @@ trait HasApiControllerBehavior
      * If the method exists, it returns a Closure that, when invoked, will call the specified method
      * with any provided arguments. This allows for dynamic method invocation while ensuring the method's existence.
      *
+     * The Closure takes its arguments by reference and passes them on as it got
+     * them, so a hook that declares `array &$input` changes the input the record is
+     * saved from. With by-value arguments those changes went to a copy and were
+     * dropped (GHSA-mjqr-96pf-rrqc). Callers must pass variables, not expressions.
+     *
      * @param string $name the name of the controller method to retrieve as a Closure
      *
      * @return \Closure|null a Closure that calls the specified method, or null if the method does not exist
@@ -721,7 +737,7 @@ trait HasApiControllerBehavior
     private function getControllerCallback(string $name): ?\Closure
     {
         if (method_exists($this, $name)) {
-            return function (...$args) use ($name) {
+            return function (&...$args) use ($name) {
                 return $this->{$name}(...$args);
             };
         }

@@ -7,6 +7,7 @@ use Fleetbase\Traits\Expandable;
 use Fleetbase\Traits\Filterable;
 use Fleetbase\Traits\HasCacheableAttributes;
 use Fleetbase\Traits\HasSessionAttributes;
+use Fleetbase\Traits\HidesApiKey;
 use Fleetbase\Traits\Insertable;
 use Fleetbase\Traits\Searchable;
 use Illuminate\Database\Eloquent\Model as EloquentModel;
@@ -23,6 +24,7 @@ class Model extends EloquentModel
     use Filterable;
     use Expandable;
     use HasSessionAttributes;
+    use HidesApiKey;
 
     /**
      * Column names used for identifier lookups.

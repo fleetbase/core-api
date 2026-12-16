@@ -12,6 +12,7 @@ use Fleetbase\Traits\HasUuid;
 use Fleetbase\Traits\SendsWebhooks;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
@@ -26,7 +27,9 @@ class File extends Model
 {
     use HasUuid;
     use HasPublicId;
-    use HasApiModelBehavior;
+    use HasApiModelBehavior {
+        getApiPayloadFromRequest as protected getApiPayloadFromRequestIncludingStorage;
+    }
     use HasMetaAttributes;
     use HasSlug;
     use LogsActivity;
@@ -46,6 +49,20 @@ class File extends Model
         'csv', 'tsv', 'txt', 'json', 'xls', 'xlsx', 'doc', 'docx', 'ppt', 'pptx', 'pdf',
         'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'p12', 'pfx', 'pem', 'crt', 'cer', 'der', 'p7b', 'p7c',
     ];
+
+    /**
+     * Attributes that locate or describe the stored object. Only the server sets them, when it
+     * writes the object; a client that could change them could point its own record at any key
+     * on any disk and download it (GHSA-h773-vhxh-5hhr).
+     */
+    public const SERVER_MANAGED_STORAGE_ATTRIBUTES = ['disk', 'path', 'bucket', 'etag', 'file_size'];
+
+    /**
+     * Top-level folders on a storage disk that hold server data, not uploads: the purge commands
+     * write their dumps of request logs, webhook logs and activity under `backups/`. Clients
+     * cannot upload into them, and no file record is served from them.
+     */
+    public const RESERVED_STORAGE_FOLDERS = ['backups'];
 
     /**
      * The type of public Id to generate.
@@ -100,6 +117,178 @@ class File extends Model
     ];
 
     /**
+     * Get the API payload from the request, without the attributes that locate the stored object.
+     *
+     * The generic `POST /int/v1/files` and `PUT /int/v1/files/{id}` routes fill the record from this
+     * payload; the upload endpoints set the storage attributes themselves.
+     */
+    public function getApiPayloadFromRequest(Request $request): array
+    {
+        return Arr::except($this->getApiPayloadFromRequestIncludingStorage($request), static::SERVER_MANAGED_STORAGE_ATTRIBUTES);
+    }
+
+    /**
+     * Whether a storage key falls under a folder reserved for server data (see RESERVED_STORAGE_FOLDERS).
+     */
+    public static function isReservedStoragePath(?string $path): bool
+    {
+        if (!is_string($path) || $path === '') {
+            return false;
+        }
+
+        // Compare the first real segment, ignoring leading slashes, "./" segments and case.
+        $segments = array_values(array_filter(preg_split('#[/\\\\]+#', $path), fn ($segment) => $segment !== '' && $segment !== '.'));
+        $first    = strtolower($segments[0] ?? '');
+
+        return in_array($first, static::RESERVED_STORAGE_FOLDERS, true);
+    }
+
+    /**
+     * Whether this record points into a folder reserved for server data.
+     */
+    public function isInReservedStorageFolder(): bool
+    {
+        return static::isReservedStoragePath($this->path);
+    }
+
+    /**
+     * Check a client-supplied upload folder and return it without surrounding slashes.
+     *
+     * The folder must be relative to the disk root, without "." or ".." segments, backslashes or
+     * control characters, and outside the reserved server folders. An empty value means "uploads".
+     *
+     * @throws \InvalidArgumentException with a message that says what to change
+     */
+    public static function sanitizeUploadFolder(mixed $path, string $default = 'uploads'): string
+    {
+        if ($path === null || $path === '') {
+            return $default;
+        }
+
+        if (!is_string($path)) {
+            throw new \InvalidArgumentException('The upload "path" must be a folder name such as "uploads/documents".');
+        }
+
+        if (strlen($path) > 255) {
+            throw new \InvalidArgumentException('The upload "path" must be at most 255 characters long.');
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $path)) {
+            throw new \InvalidArgumentException('The upload "path" must not contain control characters.');
+        }
+
+        if (str_contains($path, '\\')) {
+            throw new \InvalidArgumentException('The upload "path" must use forward slashes ("/") between folders, not backslashes.');
+        }
+
+        if (str_starts_with($path, '/')) {
+            throw new \InvalidArgumentException('The upload "path" must be relative, e.g. "uploads/documents", and must not start with "/".');
+        }
+
+        // Not empty after this: a value made only of slashes was refused as absolute above
+        $path = rtrim($path, '/');
+
+        foreach (explode('/', $path) as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                throw new \InvalidArgumentException('The upload "path" must not contain empty, "." or ".." folders.');
+            }
+        }
+
+        if (static::isReservedStoragePath($path)) {
+            throw new \InvalidArgumentException('The upload "path" cannot be inside "' . implode('", "', static::RESERVED_STORAGE_FOLDERS) . '"; that folder holds server data. Use a folder such as "uploads".');
+        }
+
+        return $path;
+    }
+
+    /**
+     * Check a client-supplied upload folder for a base64 upload on `$disk`.
+     *
+     * Same rules as sanitizeUploadFolder(); on the `uploads` disk a leading "uploads/" is dropped,
+     * as before, and the result is checked again against the reserved folders.
+     *
+     * @throws \InvalidArgumentException with a message that says what to change
+     */
+    public static function sanitizeUploadFolderForDisk(mixed $path, ?string $disk): string
+    {
+        $path = static::sanitizeUploadFolder($path);
+
+        if (Str::startsWith($path, 'uploads') && $disk === 'uploads') {
+            $path = str_replace('uploads/', '', $path);
+        }
+
+        if (static::isReservedStoragePath($path)) {
+            throw new \InvalidArgumentException('The upload "path" cannot be inside "' . implode('", "', static::RESERVED_STORAGE_FOLDERS) . '"; that folder holds server data. Use a folder such as "uploads".');
+        }
+
+        return $path;
+    }
+
+    /**
+     * Check a client-supplied file name and return it trimmed.
+     *
+     * The name must be a single file name (no folders), not start with a dot, contain no control
+     * characters, and not end in an extension a web server may execute.
+     *
+     * @throws \InvalidArgumentException with a message that says what to change
+     */
+    public static function sanitizeUploadFileName(mixed $fileName): string
+    {
+        if (!is_string($fileName) || trim($fileName) === '') {
+            throw new \InvalidArgumentException('Please provide a "file_name", e.g. "photo.jpg".');
+        }
+
+        $fileName = trim($fileName);
+
+        if (strlen($fileName) > 255) {
+            throw new \InvalidArgumentException('The "file_name" must be at most 255 characters long.');
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $fileName)) {
+            throw new \InvalidArgumentException('The "file_name" must not contain control characters.');
+        }
+
+        if (str_contains($fileName, '/') || str_contains($fileName, '\\')) {
+            throw new \InvalidArgumentException('The "file_name" must be a file name such as "photo.jpg", without folders or slashes. Put the folder in "path".');
+        }
+
+        if (str_starts_with($fileName, '.')) {
+            throw new \InvalidArgumentException('The "file_name" must not start with a dot.');
+        }
+
+        $extension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
+        if (in_array($extension, static::EXECUTABLE_UPLOAD_EXTENSIONS, true)) {
+            throw new \InvalidArgumentException('The "file_name" must not end in ".' . $extension . '"; files with that extension are never stored.');
+        }
+
+        return $fileName;
+    }
+
+    /**
+     * The storage key for a client-named upload that never replaces an existing object.
+     *
+     * When `$folder/$fileName` is taken, a random prefix is added to the name, so one upload
+     * cannot overwrite another's object, whoever owns it.
+     */
+    public static function availableStorageKey(string $disk, string $folder, string $fileName): string
+    {
+        $key = ($folder === '' ? '' : $folder . '/') . $fileName;
+
+        try {
+            $taken = Storage::disk($disk)->exists($key);
+        } catch (\Throwable $e) {
+            // The write that follows reports an unusable disk with its own error.
+            $taken = false;
+        }
+
+        if ($taken) {
+            $key = ($folder === '' ? '' : $folder . '/') . Str::lower(Str::random(12)) . '-' . $fileName;
+        }
+
+        return $key;
+    }
+
+    /**
      * Get the options for generating the slug.
      */
     public function getSlugOptions(): SlugOptions
@@ -151,18 +340,23 @@ class File extends Model
     /**
      * Get the URL for the file.
      *
-     * If the file is stored on S3, a temporary signed URL will be generated.
+     * If the file is stored on S3, Google Cloud Storage or Azure Blob, a temporary signed URL will be generated.
      * If the file is stored locally, the asset URL will be returned.
      *
      * @return string the URL for the file
      */
     public function getUrlAttribute()
     {
+        // Server data (purge backups) is never handed out, whatever a record says.
+        if ($this->isInReservedStorageFolder()) {
+            return null;
+        }
+
         $disk = $this->getDisk();
         /** @var Storage $filesystem */
         $filesystem = $this->getFilesystem();
 
-        if ($disk === 's3' || $disk === 'gcs') {
+        if (in_array($disk, ['s3', 'gcs', 'azure'], true)) {
             return static::cachedTemporaryUrl($filesystem, $this->path, "file_url_{$this->uuid}");
         }
 

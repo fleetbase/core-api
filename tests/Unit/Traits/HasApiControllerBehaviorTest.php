@@ -7,6 +7,7 @@ use Fleetbase\Traits\HasApiControllerBehavior;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Redirector;
 use Illuminate\Support\Collection;
@@ -64,7 +65,7 @@ class HasApiControllerBehaviorModel extends Model
         return $this->foundRecord;
     }
 
-    public function createRecordFromRequest(Request $request, ?callable $onBefore = null, ?callable $onAfter = null): self
+    public function createRecordFromRequest(Request $request, ?callable $onBefore = null, ?callable $onAfter = null): self|JsonResponse
     {
         $record = new self(['uuid' => 'created-widget', 'public_id' => 'widget_created', 'name' => $request->input('name')]);
         if ($onBefore) {
@@ -77,7 +78,7 @@ class HasApiControllerBehaviorModel extends Model
         return $record;
     }
 
-    public function updateRecordFromRequest(Request $request, $id, ?callable $onBefore = null, ?callable $onAfter = null): self
+    public function updateRecordFromRequest(Request $request, $id, ?callable $onBefore = null, ?callable $onAfter = null): self|JsonResponse
     {
         $record = new self(['uuid' => $id, 'public_id' => 'widget_updated', 'name' => $request->input('name')]);
         if ($onBefore) {
@@ -506,6 +507,34 @@ test('api controller behavior creates updates and formats exception responses', 
         ->and($updateFailure->getData(true))->toBe(['errors' => ['Error occurred while trying to update a Widget']])
         ->and($createQueryFailure->getData(true))->toBe(['errors' => ['Error occurred while trying to create a Widget']])
         ->and($updateQueryFailure->getData(true))->toBe(['errors' => ['Error occurred while trying to update a Widget']]);
+});
+
+test('api controller behavior returns a json response from a hook as is', function () {
+    // createRecordFromRequest()/updateRecordFromRequest() hand back a hook's JsonResponse.
+    $model = new class extends HasApiControllerBehaviorModel {
+        public function createRecordFromRequest(Request $request, ?callable $onBefore = null, ?callable $onAfter = null): JsonResponse
+        {
+            return new JsonResponse(['errors' => ['Blocked by onBeforeCreate.']], 422);
+        }
+
+        public function updateRecordFromRequest(Request $request, $id, ?callable $onBefore = null, ?callable $onAfter = null): JsonResponse
+        {
+            return new JsonResponse(['status' => 'handled-by-onAfterUpdate', 'id' => $id], 202);
+        }
+    };
+    $controller = new HasApiControllerBehaviorController($model);
+
+    $created         = $controller->createRecord(has_api_controller_behavior_request('/v1/widgets', 'POST', ['name' => 'Blocked']));
+    $internalCreated = $controller->createRecord(has_api_controller_behavior_request('/int/v1/widgets', 'POST', ['name' => 'Blocked']));
+    $updated         = $controller->updateRecord(has_api_controller_behavior_request('/int/v1/widgets/widget-1', 'PATCH', ['name' => 'Handled']), 'widget-1');
+
+    expect($created)->toBeInstanceOf(JsonResponse::class)
+        ->and($created->getStatusCode())->toBe(422)
+        ->and($created->getData(true))->toBe(['errors' => ['Blocked by onBeforeCreate.']])
+        ->and($internalCreated->getStatusCode())->toBe(422)
+        ->and($updated)->toBeInstanceOf(JsonResponse::class)
+        ->and($updated->getStatusCode())->toBe(202)
+        ->and($updated->getData(true))->toBe(['status' => 'handled-by-onAfterUpdate', 'id' => 'widget-1']);
 });
 
 test('api controller behavior surfaces observer refusals on update and bulk delete', function () {

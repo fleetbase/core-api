@@ -29,6 +29,23 @@ class ComputedColumnValidator
     ];
 
     /**
+     * A string literal, single or double quoted. A quote inside one is written doubled
+     * (`'it''s'`); a backslash escape is matched too, for the schema's own expressions.
+     *
+     * User expressions may not contain backslashes at all (see {@see checkStructure()}), so
+     * this reads them exactly as MySQL does whether or not NO_BACKSLASH_ESCAPES is set. The
+     * validator and {@see ReportQueryConverter} both use it, so they always agree on which
+     * text is inside a string and which is SQL.
+     */
+    public const STRING_LITERAL_PATTERN = '/\'(?:[^\'\\\\]|\\\\.|\'\')*\'|"(?:[^"\\\\]|\\\\.|"")*"/s';
+
+    /**
+     * Characters an expression may use outside string literals: identifiers, numbers,
+     * whitespace, arithmetic and comparison operators, commas and parentheses.
+     */
+    protected const ALLOWED_CHARACTERS_PATTERN = '/[^A-Za-z0-9_.\s+\-*\/%=<>!,()]/';
+
+    /**
      * Allowed SQL functions.
      */
     protected array $allowedFunctions = [
@@ -205,6 +222,16 @@ class ComputedColumnValidator
     {
         $errors = [];
 
+        // The shape of the expression comes first: until its string literals are known to be
+        // read the same way here and by MySQL, nothing else can be checked reliably.
+        $structureCheck = $this->checkStructure($expression);
+        if (!$structureCheck['valid']) {
+            return [
+                'valid'  => false,
+                'errors' => $structureCheck['errors'],
+            ];
+        }
+
         // Check for forbidden keywords
         $forbiddenCheck = $this->checkForbiddenKeywords($expression);
         if (!$forbiddenCheck['valid']) {
@@ -217,16 +244,55 @@ class ComputedColumnValidator
             $errors = array_merge($errors, $functionCheck['errors']);
         }
 
-        // Validate operators
-        $operatorCheck = $this->validateOperators($expression);
-        if (!$operatorCheck['valid']) {
-            $errors = array_merge($errors, $operatorCheck['errors']);
-        }
-
         // Validate column references
         $columnCheck = $this->validateColumnReferences($expression, $tableName, $computedColumns);
         if (!$columnCheck['valid']) {
             $errors = array_merge($errors, $columnCheck['errors']);
+        }
+
+        return [
+            'valid'  => empty($errors),
+            'errors' => $errors,
+        ];
+    }
+
+    /**
+     * Check that an expression is made only of string literals, identifiers, numbers,
+     * operators, commas and parentheses. Everything outside the literals is then checked
+     * word by word against the allowed functions, keywords and the table's columns, so a
+     * nested query, comment, variable or statement separator can't get through.
+     */
+    protected function checkStructure(string $expression): array
+    {
+        $errors = [];
+
+        if (str_contains($expression, '\\')) {
+            return [
+                'valid'  => false,
+                'errors' => ['Backslashes are not allowed. To put a quote inside text, write it twice, e.g. \'it\'\'s\'.'],
+            ];
+        }
+
+        // Each literal stands in as a number here, so any quote left over is one that never closed
+        $outsideLiterals = (string) preg_replace(static::STRING_LITERAL_PATTERN, '0', $expression);
+
+        if (str_contains($outsideLiterals, "'") || str_contains($outsideLiterals, '"')) {
+            $errors[] = 'A quoted text value is not closed. Check that every quote has a matching closing quote.';
+        }
+
+        if (preg_match_all(static::ALLOWED_CHARACTERS_PATTERN, $outsideLiterals, $matches)) {
+            foreach (array_unique($matches[0]) as $character) {
+                if ($character === "'" || $character === '"') {
+                    continue;
+                }
+                $errors[] = "Character '{$character}' is not allowed outside quoted text.";
+            }
+        }
+
+        foreach (['/*', '*/', '--'] as $comment) {
+            if (str_contains($outsideLiterals, $comment)) {
+                $errors[] = "Comments ('{$comment}') are not allowed. If you meant to subtract a negative number, add a space or parentheses, e.g. x - (-1).";
+            }
         }
 
         return [
@@ -270,32 +336,6 @@ class ComputedColumnValidator
                 if (!in_array($upperFunction, $this->allowedFunctions)) {
                     $errors[] = "Function '{$function}' is not allowed. Allowed functions: " . implode(', ', $this->allowedFunctions);
                 }
-            }
-        }
-
-        return [
-            'valid'  => empty($errors),
-            'errors' => $errors,
-        ];
-    }
-
-    /**
-     * Validate that all operators used are in the whitelist.
-     */
-    protected function validateOperators(string $expression): array
-    {
-        $errors = [];
-
-        // Remove string literals to avoid false positives
-        $cleanExpression = preg_replace("/'[^']*'/", '', $expression);
-        $cleanExpression = preg_replace('/"[^"]*"/', '', $cleanExpression);
-
-        // Check for potentially dangerous operators
-        $dangerousOperators = ['||', '&&', ';', '--', '/*', '*/'];
-
-        foreach ($dangerousOperators as $operator) {
-            if (strpos($cleanExpression, $operator) !== false) {
-                $errors[] = "Operator '{$operator}' is not allowed";
             }
         }
 
@@ -369,13 +409,8 @@ class ComputedColumnValidator
      */
     protected function removeStringLiterals(string $expression): string
     {
-        // Remove single-quoted strings (e.g., 'High', 'Low')
-        $cleaned = preg_replace("/'[^']*'/", "''", $expression);
-
-        // Remove double-quoted strings (e.g., "High", "Low")
-        $cleaned = preg_replace('/"[^"]*"/', '""', $cleaned);
-
-        return $cleaned;
+        // Each literal (e.g. 'High', "Low", 'it''s') becomes an empty one
+        return (string) preg_replace(static::STRING_LITERAL_PATTERN, "''", $expression);
     }
 
     /**

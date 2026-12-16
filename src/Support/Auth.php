@@ -97,6 +97,125 @@ class Auth extends Authentication
     }
 
     /**
+     * Why the actor may not give this role to a user, or null when they may.
+     *
+     * A role gives everything in it, so it follows the same rule as granting permissions and
+     * policies one by one ({@see grantRefusal()}): administrators may give any role, anyone else
+     * only a role whose permissions they all hold themselves. The Administrator role is kept to
+     * administrators ({@see canGrantRole()}). Without this, a member allowed to add users could
+     * give someone (or a second account of their own) a role such as "IAM Administrator" and
+     * reach what they were never given.
+     */
+    public static function roleGrantRefusal(Role $role, ?User $actor): ?string
+    {
+        if (!static::canGrantRole($role, $actor)) {
+            return 'Only administrators can grant the Administrator role.';
+        }
+
+        if ($actor instanceof User && ($actor->isAdmin() || $actor->hasRole('Administrator'))) {
+            return null;
+        }
+
+        $held     = $actor instanceof User ? static::heldPermissionNames($actor) : collect();
+        $included = collect($role->permissions);
+        foreach (collect($role->policies) as $policy) {
+            $included = $included->merge(collect($policy->permissions));
+        }
+
+        foreach ($included as $permission) {
+            if (!static::holdsPermission($held, $permission)) {
+                return "You can't give the role \"{$role->name}\" because it includes the permission \"{$permission->name}\", which you don't have yourself. Choose a role with less access, or ask an administrator to assign it.";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Why the actor may not grant these permissions and policies (to a user, a role or a
+     * policy), or null when they may.
+     *
+     * Administrators may grant anything. Anyone else may grant only what they hold
+     * themselves: a permission they have, directly or through a role or policy, or one a
+     * wildcard they have covers (`<service> *`, `<service> * <resource>`). A policy counts as
+     * every permission in it. Without this, a member allowed to edit users, roles or policies
+     * could give themselves any permission, up to the AdministratorAccess policy that
+     * {@see canGrantRole()} keeps them from reaching through the Administrator role.
+     *
+     * Pass only what is being added: keeping what the subject already has is not a grant.
+     *
+     * @param iterable<Permission> $permissions
+     * @param iterable<Policy>     $policies
+     */
+    public static function grantRefusal(?User $actor, iterable $permissions, iterable $policies = []): ?string
+    {
+        $permissions = collect($permissions);
+        $policies    = collect($policies);
+
+        if ($permissions->isEmpty() && $policies->isEmpty()) {
+            return null;
+        }
+
+        if ($actor instanceof User && ($actor->isAdmin() || $actor->hasRole('Administrator'))) {
+            return null;
+        }
+
+        $held = $actor instanceof User ? static::heldPermissionNames($actor) : collect();
+
+        foreach ($permissions as $permission) {
+            if (!static::holdsPermission($held, $permission)) {
+                return "You can't give the permission \"{$permission->name}\" because you don't have it yourself. Ask an administrator to grant it.";
+            }
+        }
+
+        foreach ($policies as $policy) {
+            foreach ($policy->permissions as $permission) {
+                if (!static::holdsPermission($held, $permission)) {
+                    return "You can't give the policy \"{$policy->name}\" because it includes the permission \"{$permission->name}\", which you don't have yourself. Ask an administrator to grant it.";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The names of every permission the user holds in the current organization: direct, and
+     * through their roles, their policies and their roles' policies.
+     */
+    protected static function heldPermissionNames(User $user): Collection
+    {
+        $user->loadAuthorizationRelationship();
+        $companyUser = $user->companyUser;
+
+        if (!$companyUser instanceof CompanyUser) {
+            return collect();
+        }
+
+        return $companyUser->getAllPermissions()->pluck('name')->filter()->unique()->values();
+    }
+
+    /**
+     * Whether the held permission names include the permission or a wildcard that covers it,
+     * matched the way {@see resolvePermissionsFromRequest()} matches a request.
+     */
+    protected static function holdsPermission(Collection $held, Permission $permission): bool
+    {
+        $parts   = explode(' ', (string) $permission->name);
+        $covered = [(string) $permission->name];
+
+        if (count($parts) >= 2) {
+            $covered[] = $parts[0] . ' *';
+        }
+
+        if (count($parts) >= 3) {
+            $covered[] = $parts[0] . ' * ' . $parts[2];
+        }
+
+        return $held->intersect($covered)->isNotEmpty();
+    }
+
+    /**
      * Get the organization's authentication settings, with defaults applied.
      */
     public static function getCompanyAuthSettings(?string $companyUuid): array

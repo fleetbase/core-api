@@ -33,6 +33,10 @@ return [
         'logo_url' => 'https://flb-assets.s3.ap-southeast-1.amazonaws.com/static/fleetbase-logo.png',
         'icon_url' => 'https://flb-assets.s3.ap-southeast-1.amazonaws.com/static/fleetbase-icon.png',
     ],
+    // FLEETBASE_VERSION as the build stamped it. The home response (`GET /`)
+    // reports the running version from UpdateChecker::reportedVersion() instead:
+    // this, else the console's package version (see `updates` below), and only
+    // then this default.
     'version' => env('FLEETBASE_VERSION', '0.7.1'),
 
     /*
@@ -92,6 +96,31 @@ return [
         'enabled'     => env('USER_CACHE_ENABLED', true),
         'server_ttl'  => (int) env('USER_CACHE_SERVER_TTL', 900), // 15 minutes
         'browser_ttl' => (int) env('USER_CACHE_BROWSER_TTL', 300), // 5 minutes
+    ],
+
+    /*
+     |--------------------------------------------------------------------------
+     | Remote file downloads
+     |--------------------------------------------------------------------------
+     |
+     | Fields such as a contact, driver or vehicle `photo` accept an image URL,
+     | which the server downloads. Only images on public hosts are fetched:
+     | private, local and cloud metadata addresses are always refused.
+     |
+     | allow_remote_urls  Set to false to refuse every URL (uploads, base64 and file
+     |                    IDs still work). Env: FILE_RESOLVER_ALLOW_REMOTE_URLS
+     | allowed_hosts      Comma-separated hosts (subdomains included) to restrict
+     |                    downloads to; empty allows any public host.
+     |                    Env: FILE_RESOLVER_ALLOWED_HOSTS
+     | allowed_ports      Ports a URL may use. Env: FILE_RESOLVER_ALLOWED_PORTS
+     | max_bytes          Largest file accepted. Env: FILE_RESOLVER_MAX_BYTES
+     |
+     */
+    'file_resolver' => [
+        'allow_remote_urls' => env('FILE_RESOLVER_ALLOW_REMOTE_URLS', true),
+        'allowed_hosts'     => env('FILE_RESOLVER_ALLOWED_HOSTS', ''),
+        'allowed_ports'     => env('FILE_RESOLVER_ALLOWED_PORTS', '80,443'),
+        'max_bytes'         => (int) env('FILE_RESOLVER_MAX_BYTES', 10 * 1024 * 1024),
     ],
 
     'template_query_models'        => [],

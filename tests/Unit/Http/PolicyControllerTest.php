@@ -275,8 +275,18 @@ function policy_controller_request(string $method, string $uri, array $parameter
     ]);
     $route->controller = policy_controller();
     $request->setRouteResolver(fn () => $route);
+    // A system administrator, who may put any permission into a policy
+    $request->setUserResolver(fn () => policy_controller_admin());
 
     return $request;
+}
+
+function policy_controller_admin(): Fleetbase\Models\User
+{
+    $user = new Fleetbase\Models\User();
+    $user->setRawAttributes(['uuid' => 'admin-1', 'type' => 'admin']);
+
+    return $user;
 }
 
 function policy_permission_ids(Capsule $capsule, string $policyId): array
@@ -402,4 +412,25 @@ test('policy controller returns validation and query errors from create and upda
         ->and($createGeneric->getData(true))->toBe(['errors' => ['sync failed']])
         ->and($updateGeneric->getStatusCode())->toBe(400)
         ->and($updateGeneric->getData(true))->toBe(['errors' => ['sync failed']]);
+});
+
+test('policy controller refuses permissions the caller does not hold, before changing the policy', function () {
+    $capsule = policy_controller_database();
+
+    $create = policy_controller_request('POST', '/int/v1/policies', [
+        'policy' => ['name' => 'Escalation', 'permissions' => ['perm-view']],
+    ])->setUserResolver(fn () => null);
+    $update = policy_controller_request('PATCH', '/int/v1/policies/policy-company', [
+        'policy' => ['name' => 'Renamed', 'permissions' => ['perm-view', 'perm-edit']],
+    ])->setUserResolver(fn () => null);
+
+    $created = policy_controller()->createRecord($create);
+    $updated = policy_controller()->updateRecord($update, 'policy-company');
+
+    expect($created)->toBeInstanceOf(JsonResponse::class)
+        ->and($created->getStatusCode())->toBe(403)
+        ->and(Policy::where('name', 'Escalation')->exists())->toBeFalse()
+        ->and($updated)->toBeInstanceOf(JsonResponse::class)
+        ->and($updated->getStatusCode())->toBe(403)
+        ->and(Policy::where('id', 'policy-company')->value('name'))->not->toBe('Renamed');
 });
