@@ -34,11 +34,11 @@ use Illuminate\Support\Str;
  * the relations a request (`with`, `expand`, `count`) or a model or relationship
  * lookup loads. A write to any of those tables changes the key. Only what is
  * loaded inside the cached callback goes stale; relations a resource lazy loads
- * at render time are queried fresh on every hit. On Laravel 10 with phpredis >= 6.1,
- * RedisTagSet::entries() starts ZSCAN with cursor '0', which phpredis treats as
- * an already finished scan, so RedisTaggedCache::flush() deletes only the tag
- * sets and leaves every tagged value in Redis until its TTL expires. Bumping the
- * version moves readers to new keys and leaves the orphaned entries to expire.
+ * at render time are queried fresh on every hit. Model writes only bump versions
+ * and never flush tags: bumping the version moves readers to new keys and leaves
+ * the orphaned entries to expire, while a tag flush would delete every entry
+ * sharing any of the tags (the umbrella `api_cache` tag is on all of them). The
+ * tags remain for explicit, deliberate flushes such as invalidateCompanyCache().
  *
  * Every query, model and relationship key also carries the connection its model
  * reads (see connectionName()). Sandbox requests (`Access-Console-Sandbox`,
@@ -736,32 +736,18 @@ class ApiModelCache
         // FIX #4: Increment the query and model version counters
         // This ensures cache keys change after invalidation, and it is what
         // actually hides stale caches (see the class docblock)
+        //
+        // The version bumps are the whole invalidation: every cached entry's key
+        // carries the versions of its own table and of the tables it embeds, so the
+        // bumped keys are unreachable and expire with their TTL. No tag is flushed
+        // here. A flush of the tags an entry is stored under deletes every entry of
+        // EACH tag (Laravel 11+ deletes the values, not just the tag sets), and every
+        // entry carries the umbrella `api_cache` tag and its company's tag, so one
+        // save emptied the API cache of every table for every tenant (audit B-3).
         $table       = $model->getTable();
         $versionKeys = [static::queryVersionKey($table, $companyUuid), static::modelVersionKey($table)];
         static::bumpVersions($versionKeys, $model);
         static::bumpVersionsAfterCommit($model, $versionKeys);
-
-        // Generate tags for BOTH model and query caches
-        // Model caches: single-record lookups
-        // Query caches: collection/list endpoints
-        $modelTags = static::generateCacheTags($model, $companyUuid, false);
-        $queryTags = static::generateCacheTags($model, $companyUuid, true);
-
-        try {
-            // Flush model-level caches (single records, relationships)
-            Cache::tags($modelTags)->flush();
-
-            // Flush query-level caches (collections, lists)
-            // On Redis these flushes remove the tag sets but not the values (see the
-            // class docblock); the version bumps above are what invalidate caches
-            Cache::tags($queryTags)->flush();
-        } catch (\Exception $e) {
-            Log::error('Failed to invalidate cache', [
-                'model' => get_class($model),
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
-            ]);
-        }
     }
 
     /**
