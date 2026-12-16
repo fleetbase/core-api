@@ -2,6 +2,7 @@
 
 namespace Fleetbase\Support;
 
+use Fleetbase\Exceptions\RemoteFetchException;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\File;
 use Fleetbase\Models\Model;
@@ -13,6 +14,7 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -1820,30 +1822,29 @@ class Utils
             return null;
         }
 
+        // Only public http(s) images are fetched (no private/internal addresses, pinned DNS,
+        // vetted redirects, size cap); the extension and content type come from the bytes.
         try {
-            $contents = file_get_contents($url);
-        } catch (\ErrorException $e) {
+            $image = SafeRemoteFetch::fromConfig()->fetchImage($url);
+        } catch (RemoteFetchException $e) {
+            Log::warning('Refused to download storefront file from URL', ['url' => $url, 'reason' => $e->getMessage()]);
+
+            return null;
+        } catch (\Exception $e) {
+            Log::warning('Failed to download storefront file from URL', ['url' => $url, 'error' => $e->getMessage()]);
+
             return null;
         }
 
-        $defaultExtensionGuess = '.jpg';
+        $contents = $image->body;
 
-        if (!$contents) {
-            return null;
-        }
-
-        // parsed path
-        $path         = urldecode(parse_url($url, PHP_URL_PATH));
-        $fileName     = basename($path);
-        $fileNameInfo = pathinfo($fileName);
-
-        // if no file extension use guess extension
-        if (!isset($fileNameInfo['extension'])) {
-            $fileName .= $defaultExtensionGuess;
-        }
+        // display name from the URL path, extension from the detected image type
+        $path     = urldecode((string) parse_url($url, PHP_URL_PATH));
+        $baseName = pathinfo(basename($path), PATHINFO_FILENAME);
+        $baseName = trim(preg_replace('/[^A-Za-z0-9._ -]+/', '-', $baseName), '.- ');
+        $fileName = ($baseName === '' ? 'image' : $baseName) . '.' . $image->extension;
 
         $bucketPath = 'uploads/storefront/' . $owner->uuid . '/' . Str::slug($type) . '/' . $fileName;
-        $pathInfo   = pathinfo($bucketPath);
 
         // upload to bucket. No 'public' visibility: the media bucket is private and enforces
         // bucket-owner object ownership, which rejects any request carrying an ACL.
@@ -1855,7 +1856,7 @@ class Utils
             // 'name' => $pathInfo['filename'],
             'original_filename' => $fileName,
             // 'extension' => $pathInfo['extension'],
-            'content_type' => File::getFileMimeType($pathInfo['extension']),
+            'content_type' => $image->contentType,
             'path'         => $bucketPath,
             'bucket'       => config('filesystems.disks.s3.bucket'),
             'type'         => Str::slug($type, '_'),
