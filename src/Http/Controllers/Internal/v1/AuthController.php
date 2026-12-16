@@ -103,7 +103,8 @@ class AuthController extends Controller
 
         // Use a generic error message for both non-existent user and wrong password
         // to prevent user enumeration via differential error responses.
-        if (!$user || Auth::isInvalidPassword($password, $user->password)) {
+        // A token that was refused above leaves no password to check (it was sent instead of one).
+        if (!$user || !is_string($password) || $password === '' || Auth::isInvalidPassword($password, $user->password)) {
             return response()->error('These credentials do not match our records.', 401, ['code' => 'invalid_credentials']);
         }
 
