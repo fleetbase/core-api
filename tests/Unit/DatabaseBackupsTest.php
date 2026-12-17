@@ -301,6 +301,7 @@ function database_backups_fixture(array $config = []): array
         $table->text('value')->nullable();
     });
     (require __DIR__ . '/../../migrations/2026_10_06_000000_create_database_backups_table.php')->up();
+    (require __DIR__ . '/../../migrations/2026_12_17_000301_add_verification_to_database_backups_table.php')->up();
 
     $validation = new ValidationFactory(new Translator(new ArrayLoader(), 'en'));
     Request::macro('validate', function (array $rules) use ($validation) {
@@ -832,7 +833,12 @@ test('database backup records expose the admin shape and prune after a year', fu
             'started_at'   => '2026-10-06T12:00:00+00:00',
             'completed_at' => '2026-10-06T12:00:00+00:00',
             'pruned_at'    => null,
+            'checksum'     => null,
+            'app_version'  => null,
+            'verified_at'  => null,
+            'verified_ok'  => null,
         ])
+        ->and($record->isRestorable())->toBeTrue()
         ->and($record->prunable()->count())->toBe(1);
 });
 

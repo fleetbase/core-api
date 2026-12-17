@@ -309,6 +309,7 @@ class CoreServiceProvider extends ServiceProvider
         $this->registerTransformers();
         $this->registerTransformersFrom();
         $this->registerMiddleware();
+        $this->registerAdminOperations();
         $this->registerNotifications();
         \Fleetbase\Auth\OAuthServer\OAuthScopes::registerDefaults();
         $this->loadRoutesFrom(__DIR__ . '/../routes.php');
@@ -530,6 +531,35 @@ class CoreServiceProvider extends ServiceProvider
             foreach ($middlewares as $middleware) {
                 $this->app->router->pushMiddlewareToGroup($group, $middleware);
             }
+        }
+    }
+
+    /**
+     * System admin operations (Admin → Health, Jobs, Scheduled tasks, Database backups):
+     * their capability keys, the queue worker heartbeat, and the restore endpoints that
+     * must answer while a restore holds the app in maintenance mode.
+     */
+    public function registerAdminOperations(): void
+    {
+        \Fleetbase\Support\AdminCapabilities::register(['health', 'jobs', 'schedule_run', 'backup_download', 'backup_verify']);
+        \Fleetbase\Support\AdminCapabilities::register('backup_restore', function () {
+            return filter_var(config('database-backups.restore_enabled', true), FILTER_VALIDATE_BOOLEAN)
+                && (new \Fleetbase\Support\MaintenanceMode())->available();
+        });
+
+        if ($this->app->bound('events')) {
+            $events = $this->app['events'];
+            $events->listen(\Illuminate\Queue\Events\Looping::class, function ($event) {
+                \Fleetbase\Support\QueueHeartbeat::beat($event->connectionName ?? null, $event->queue ?? null);
+            });
+            $events->listen(\Illuminate\Queue\Events\JobProcessed::class, function ($event) {
+                \Fleetbase\Support\QueueHeartbeat::beat($event->connectionName ?? null, $event->job?->getQueue());
+            });
+        }
+
+        $maintenance = \Illuminate\Foundation\Http\Middleware\PreventRequestsDuringMaintenance::class;
+        if (class_exists($maintenance) && method_exists($maintenance, 'except')) {
+            $maintenance::except(\Fleetbase\Support\MaintenanceMode::reachablePaths());
         }
     }
 
