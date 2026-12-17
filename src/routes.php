@@ -380,8 +380,39 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                         $router->put('security-policy', 'AdminSecurityPolicyController@update');
                                         $router->get('retention', 'AdminRetentionController@index');
                                         $router->put('retention', 'AdminRetentionController@update');
+                                        // Moderation: organizations, users, impersonation.
+                                        $router->get('organizations', 'AdminOrganizationController@index');
+                                        $router->get('organizations/{id}', 'AdminOrganizationController@show');
+                                        $router->patch('organizations/{id}', 'AdminOrganizationController@update');
+                                        $router->get('organizations/{id}/impact', 'AdminOrganizationController@impact');
+                                        $router->post('organizations/{id}/suspend', 'AdminOrganizationController@suspend')->middleware('admin.confirmed');
+                                        $router->post('organizations/{id}/unsuspend', 'AdminOrganizationController@unsuspend')->middleware('admin.confirmed');
+                                        $router->post('organizations/{id}/archive', 'AdminOrganizationController@archive')->middleware('admin.confirmed');
+                                        $router->post('organizations/{id}/restore', 'AdminOrganizationController@restore')->middleware('admin.confirmed');
+                                        $router->post('organizations/{id}/cancel-deletion', 'AdminOrganizationController@cancelDeletion');
+                                        $router->get('organizations/{id}/limits', 'AdminOrganizationController@limits');
+                                        $router->put('organizations/{id}/limits', 'AdminOrganizationController@updateLimits')->middleware('admin.confirmed');
+                                        $router->get('users', 'AdminUserController@index');
+                                        $router->get('users/{id}', 'AdminUserController@show');
+                                        $router->get('users/{id}/sessions', 'AdminUserController@sessions');
+                                        $router->post('users/{id}/sessions/revoke', 'AdminUserController@revokeSessions')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/suspend', 'AdminUserController@suspend')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/unsuspend', 'AdminUserController@unsuspend')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/two-fa/reset', 'AdminUserController@resetTwoFa')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/admin/grant', 'AdminUserController@grantAdmin')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/admin/revoke', 'AdminUserController@revokeAdmin')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/password/reset', 'AdminUserController@resetPassword')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/verify', 'AdminUserController@verify');
+                                        $router->get('users/{id}/activity', 'AdminUserController@activity');
+                                        $router->post('users/{id}/organizations', 'AdminUserController@addOrganization');
+                                        $router->post('impersonations', 'AdminImpersonationController@store')->middleware('admin.confirmed');
                                     }
                                 );
+                                // The running impersonation, read and ended with the impersonation token itself
+                                // (the impersonated user is no admin, so these stay outside AdminGuard), or with
+                                // the admin's own token.
+                                $router->get('admin/impersonations/current', 'AdminImpersonationController@current');
+                                $router->delete('admin/impersonations/current', 'AdminImpersonationController@destroy');
                                 // System admin operations: health, queues and failed jobs, running a
                                 // scheduled task now, and downloading, verifying and restoring database
                                 // backups. System admins only (AdminGuard, admin.two_fa); destructive

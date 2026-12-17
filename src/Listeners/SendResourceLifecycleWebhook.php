@@ -8,6 +8,7 @@ use Fleetbase\Models\ApiEvent;
 use Fleetbase\Models\User;
 use Fleetbase\Models\WebhookEndpoint;
 use Fleetbase\Models\WebhookRequestLog;
+use Fleetbase\Support\AdminOrganizations;
 use Fleetbase\Support\Utils;
 use Fleetbase\Webhook\WebhookCall;
 use Fleetbase\Webhook\WebhookLogConnection;
@@ -180,6 +181,12 @@ class SendResourceLifecycleWebhook implements ShouldQueue
         } catch (\Exception|QueryException $e) {
             logger()->error($e->getMessage());
 
+            return;
+        }
+
+        // A suspended or archived organization's webhooks are paused: the event is still logged
+        // above, but nothing is sent.
+        if (AdminOrganizations::isRestricted($companyId)) {
             return;
         }
 
