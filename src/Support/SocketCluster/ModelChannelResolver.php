@@ -16,7 +16,11 @@ class ModelChannelResolver implements SocketChannelResolver
      */
     protected $narrow;
 
-    public function __construct(protected string $modelClass, ?callable $narrow = null)
+    /**
+     * With $narrowUsers, a user principal needs both the company match and $narrow's consent,
+     * as for channels that belong to the people taking part rather than to the whole company.
+     */
+    public function __construct(protected string $modelClass, ?callable $narrow = null, protected bool $narrowUsers = false)
     {
         $this->narrow = $narrow;
     }
@@ -36,9 +40,21 @@ class ModelChannelResolver implements SocketChannelResolver
         }
 
         if ($principal->isCompanyScoped()) {
-            return $principal->cid !== null && $model->company_uuid === $principal->cid;
+            if ($principal->cid === null || $model->company_uuid !== $principal->cid) {
+                return false;
+            }
+
+            return $principal->kind !== 'user' || !$this->narrowUsers || $this->narrowed($principal, $model);
         }
 
+        return $this->narrowed($principal, $model);
+    }
+
+    /**
+     * Whether $narrow lets the principal follow the model; without $narrow, never.
+     */
+    protected function narrowed(SocketPrincipal $principal, object $model): bool
+    {
         return $this->narrow !== null && (bool) call_user_func($this->narrow, $principal, $model);
     }
 

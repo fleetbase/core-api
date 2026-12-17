@@ -370,6 +370,53 @@ test('company principals are denied every core channel of another company', func
     ]);
 });
 
+test('console users reach only the chats they take part in, and API credentials every chat of their company', function () {
+    $capsule = SocketAuthFixtures::database();
+
+    // A second company A chat that only user-a2 takes part in.
+    $live = $capsule->getConnection('mysql');
+    $live->table('chat_channels')->insert(['uuid' => 'chat-a2', 'public_id' => 'chat_aaa2', 'company_uuid' => 'company-a']);
+    $live->table('chat_participants')->insert(['uuid' => 'participant-a2', 'public_id' => 'chat_participant_a2', 'company_uuid' => 'company-a', 'chat_channel_uuid' => 'chat-a2', 'user_uuid' => 'user-a2']);
+    $live->table('chat_messages')->insert(['uuid' => 'message-a2', 'public_id' => 'chat_message_a2', 'company_uuid' => 'company-a', 'chat_channel_uuid' => 'chat-a2']);
+
+    $authorizer = socket_channel_core_authorizer();
+    $user       = socket_channel_principal();
+    $admin      = socket_channel_principal(['adm' => true]);
+    $api        = socket_channel_principal(['kind' => 'api', 'sub' => 'cred-a', 'ids' => ['cred-a']]);
+    $own        = ['chat.chat_aaa', 'chat.chat-a', 'chat_channel.chat-a', 'chat_participant.participant-a1', 'chat_message.message-a'];
+    $others     = ['chat.chat_aaa2', 'chat.chat-a2', 'chat_channel.chat_aaa2', 'chat_participant.participant-a2', 'chat_participant.chat_participant_a2', 'chat_message.message-a2', 'chat_message.chat_message_a2'];
+
+    expect([
+        'user'  => socket_channel_reasons($authorizer, $user, array_merge($own, $others)),
+        'admin' => socket_channel_reasons($authorizer, $admin, $others),
+        'api'   => socket_channel_reasons($authorizer, $api, array_merge($own, $others)),
+        'log'   => app('log')->entries,
+    ])->toBe([
+        'user'  => array_merge(array_fill_keys($own, 'resolver'), array_fill_keys($others, 'forbidden')),
+        'admin' => array_fill_keys($others, 'forbidden'),
+        'api'   => array_fill_keys(array_merge($own, $others), 'resolver'),
+        'log'   => [],
+    ]);
+});
+
+test('model channels narrowed for users need the company match and the narrow rule', function () {
+    SocketAuthFixtures::database();
+
+    $narrowed = new ModelChannelResolver(File::class, fn (SocketPrincipal $principal, File $file) => $file->uuid !== 'file-b', true);
+    $user     = socket_channel_principal();
+    $api      = socket_channel_principal(['kind' => 'api', 'sub' => 'cred-a', 'ids' => ['cred-a']]);
+    $refuses  = new ModelChannelResolver(File::class, fn () => false, true);
+    $bare     = new ModelChannelResolver(File::class, null, true);
+
+    expect($narrowed->authorize($user, 'file-a', 'file.file-a'))->toBeTrue()
+        ->and($narrowed->authorize(socket_channel_principal(['cid' => 'company-b', 'cpid' => 'company_bbb']), 'file-a', 'file.file-a'))->toBeFalse()
+        ->and($refuses->authorize($user, 'file-a', 'file.file-a'))->toBeFalse()
+        ->and($bare->authorize($user, 'file-a', 'file.file-a'))->toBeFalse()
+        // API credentials are held to the company match only.
+        ->and($refuses->authorize($api, 'file-a', 'file.file-a'))->toBeTrue()
+        ->and($refuses->authorize($api, 'file-b', 'file.file-b'))->toBeFalse();
+});
+
 test('drivers reach only the chats they take part in', function () {
     SocketAuthFixtures::database();
 

@@ -149,6 +149,8 @@ class SocketToken
 
     /**
      * A short-lived token for the platform itself, which may subscribe to any channel.
+     *
+     * For server-side use only: no route hands one out, because it reads every company's channels.
      */
     public static function system(): string
     {

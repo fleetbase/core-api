@@ -99,7 +99,7 @@ final class SocketPrincipal
     }
 
     /**
-     * The platform itself, which may subscribe to any channel.
+     * The platform itself, which may subscribe to any channel. Never minted for an HTTP caller.
      */
     public static function system(): self
     {
