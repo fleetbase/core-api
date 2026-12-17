@@ -644,6 +644,46 @@ test('login reuses a matching existing auth token without issuing a new token', 
         ->and($capsule->getConnection('mysql')->table('personal_access_tokens')->count())->toBe(1);
 });
 
+test('two factor sign-in finishes with the verified token and no password', function () {
+    $capsule = auth_controller_login_bootstrap_database();
+    auth_controller_login_insert_user($capsule);
+
+    $user      = User::find('11111111-1111-4111-8111-111111111111');
+    $authToken = $user->createToken($user->uuid)->plainTextToken;
+
+    $response = (new AuthController())->login(auth_controller_login_request([
+        'identity'  => 'auth@example.test',
+        'authToken' => $authToken,
+    ]));
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and($response->getData(true))->toBe([
+            'token' => $authToken,
+            'type'  => 'admin',
+        ])
+        ->and($capsule->getConnection('mysql')->table('personal_access_tokens')->count())->toBe(1);
+});
+
+test('a refused token without a password falls through to the generic credentials error', function (array $password) {
+    $capsule = auth_controller_login_bootstrap_database();
+    auth_controller_login_insert_user($capsule);
+
+    $response = (new AuthController())->login(auth_controller_login_request(array_merge([
+        'identity'  => 'auth@example.test',
+        'authToken' => '999|not-a-real-token',
+    ], $password)));
+
+    expect($response->getStatusCode())->toBe(401)
+        ->and($response->getData(true))->toBe([
+            'errors' => ['These credentials do not match our records.'],
+            'code'   => 'invalid_credentials',
+        ])
+        ->and($capsule->getConnection('mysql')->table('personal_access_tokens')->count())->toBe(0);
+})->with([
+    'no password'    => [[]],
+    'empty password' => [['password' => '']],
+]);
+
 test('login rejects matching customer auth tokens before reusing existing sessions', function () {
     $capsule = auth_controller_login_bootstrap_database();
     auth_controller_login_insert_user($capsule, [

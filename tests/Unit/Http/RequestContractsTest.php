@@ -387,7 +387,9 @@ namespace {
 
         expect($loginRules['identity'])->toBe(['required', 'string'])
             ->and($loginRules['identity'])->not->toContain('exists:users,email')
-            ->and($loginRules['password'])->toBe(['required'])
+            // Two-factor sign-in finishes with its verified token instead of a password.
+            ->and($loginRules['password'])->toBe(['required_without:authToken', 'nullable', 'string'])
+            ->and($loginRules['authToken'])->toBe(['nullable', 'string'])
             ->and((new Fleetbase\Http\Requests\LoginRequest())->authorize())->toBeTrue()
             ->and((new Fleetbase\Http\Requests\LoginRequest())->messages()['identity.required'])
             ->toBe('An email address or phone number is required.')
@@ -433,6 +435,30 @@ namespace {
                     'A password is required.',
                 ],
             ]);
+    });
+
+    it('requires a password at login only when no two-factor token is sent', function () {
+        $factory  = new Illuminate\Validation\Factory(new Illuminate\Translation\Translator(new Illuminate\Translation\ArrayLoader(), 'en'));
+        $request  = new Fleetbase\Http\Requests\LoginRequest();
+        $validate = fn (array $input) => $factory->make($input, $request->rules(), $request->messages());
+
+        $tokenOnly = $validate(['identity' => 'ada@example.test', 'authToken' => '1|token']);
+        $neither   = $validate(['identity' => 'ada@example.test']);
+        $empty     = $validate(['identity' => 'ada@example.test', 'password' => '']);
+        $numeric   = $validate(['identity' => 'ada@example.test', 'password' => 123456]);
+        $badToken  = $validate(['identity' => 'ada@example.test', 'password' => 'secret', 'authToken' => ['1|token']]);
+
+        expect($tokenOnly->fails())->toBeFalse()
+            ->and($validate(['identity' => 'ada@example.test', 'password' => 'secret'])->fails())->toBeFalse()
+            ->and($validate(['identity' => 'ada@example.test', 'password' => 'secret', 'authToken' => null])->fails())->toBeFalse()
+            ->and($neither->fails())->toBeTrue()
+            ->and($neither->errors()->get('password'))->toBe(['A password is required.'])
+            ->and($empty->fails())->toBeTrue()
+            ->and($empty->errors()->get('password'))->toBe(['A password is required.'])
+            ->and($numeric->fails())->toBeTrue()
+            ->and($numeric->errors()->get('password'))->toBe(['A password is required.'])
+            ->and($badToken->fails())->toBeTrue()
+            ->and($badToken->errors()->has('authToken'))->toBeTrue();
     });
 
     it('rejects login and password reset input that is not a string', function (mixed $value) {
