@@ -2,6 +2,7 @@
 
 namespace Fleetbase\Console\Commands;
 
+use Fleetbase\Support\AdminRetention;
 use Fleetbase\Traits\PurgeCommand;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Schema;
@@ -16,13 +17,14 @@ class PurgeScheduledTaskLogs extends Command
                             {--disk=}
                             {--force}
                             {--skip-backup}
-                            {--keep-backups=}';
+                            {--keep-backups=}
+                            {--retention : Keep what Admin → Data retention says (overrides --days)}';
 
     protected $description = 'Purge scheduled task logs.';
 
     public function handle(): int
     {
-        $days  = (int) $this->option('days') ?: 30;
+        $days  = $this->option('retention') ? AdminRetention::days('schedule_monitor_logs') : ((int) $this->option('days') ?: 30);
         $disk  = $this->option('disk');
         $model = new MonitoredScheduledTaskLogItem();
 

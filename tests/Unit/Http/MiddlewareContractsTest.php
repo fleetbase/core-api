@@ -1759,12 +1759,12 @@ namespace {
         );
 
         expect($guestContinued)->toBeFalse()
-            ->and($guestResponse->getStatusCode())->toBe(401)
+            ->and($guestResponse->getStatusCode())->toBe(403)
             ->and($guestResponse->getData(true))->toBe(['errors' => ['User is not authorized to access this resource.']])
             ->and($adminContinued)->toBeTrue()
             ->and($adminResponse->getData(true))->toBe(['ok' => true])
             ->and($standardContinued)->toBeFalse()
-            ->and($standardResponse->getStatusCode())->toBe(401)
+            ->and($standardResponse->getStatusCode())->toBe(403)
             ->and($standardResponse->getData(true))->toBe(['errors' => ['User is not authorized to access this resource.']]);
     });
 

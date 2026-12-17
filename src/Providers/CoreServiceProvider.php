@@ -14,7 +14,6 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\ServiceProvider;
-use Spatie\ScheduleMonitor\Models\MonitoredScheduledTaskLogItem;
 
 /**
  * CoreServiceProvider.
@@ -92,6 +91,19 @@ class CoreServiceProvider extends ServiceProvider
     ];
 
     /**
+     * Route middleware aliases registered with the service provider.
+     *
+     * - `admin.confirmed`: the route needs a live 2FA re-confirm token in `X-Admin-Confirm` (428 otherwise)
+     * - `admin.two_fa`: system admins past their 2FA grace period get 403 `admin_two_fa_required`
+     *
+     * @var array<string, class-string>
+     */
+    public $middlewareAliases = [
+        'admin.confirmed' => \Fleetbase\Http\Middleware\RequireAdminConfirmation::class,
+        'admin.two_fa'    => \Fleetbase\Http\Middleware\EnforceAdminTwoFa::class,
+    ];
+
+    /**
      * The console commands registered with the service provider.
      *
      * @var array
@@ -113,6 +125,7 @@ class CoreServiceProvider extends ServiceProvider
         \Fleetbase\Console\Commands\PurgeWebhookLogs::class,
         \Fleetbase\Console\Commands\PurgeActivityLogs::class,
         \Fleetbase\Console\Commands\PurgeScheduledTaskLogs::class,
+        \Fleetbase\Console\Commands\PurgeAdminAuditLogs::class,
         \Fleetbase\Console\Commands\PurgeOrphanedModelRecords::class,
         \Fleetbase\Console\Commands\DeleteUser::class,
         \Fleetbase\Console\Commands\CreateFirstAdmin::class,
@@ -241,11 +254,14 @@ class CoreServiceProvider extends ServiceProvider
         $this->registerCommands();
         $this->scheduleCommands(function ($schedule) {
             $schedule->command('cache:prune-stale-tags')->hourly();
-            $schedule->command('model:prune', ['--model' => MonitoredScheduledTaskLogItem::class])->twiceDaily(1, 13);
-            $schedule->command('purge:api-logs --force --no-interaction --days 2 --keep-backups=30')->twiceDaily(1, 13);
-            $schedule->command('purge:webhook-logs --force --no-interaction --days 2 --keep-backups=30')->twiceDaily(1, 13);
-            $schedule->command('purge:activity-logs --force --no-interaction --days 2 --keep-backups=30')->twiceDaily(1, 13);
-            $schedule->command('purge:scheduled-task-logs --force --no-interaction --days 1 --keep-backups=30')->twiceDaily(1, 13);
+            // Log purges keep what Admin → Data retention says (Fleetbase\Support\AdminRetention):
+            // `--retention` makes each command read its row's days when it runs, so the schedule
+            // itself never reads settings. The defaults are the values these used before.
+            $schedule->command('purge:api-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
+            $schedule->command('purge:webhook-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
+            $schedule->command('purge:activity-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
+            $schedule->command('purge:scheduled-task-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
+            $schedule->command('purge:admin-audit-logs --force --no-interaction --retention --keep-backups=30')->dailyAt('02:30');
             // Expired OAuth state/handoff/registration-intent rows. Hourly because these
             // are high-churn and short-lived; the model keeps a day's grace past expiry so a
             // support investigation can still tell an expired token from one that never existed.
@@ -483,6 +499,10 @@ class CoreServiceProvider extends ServiceProvider
             foreach ($this->globalMiddlewares as $middleware) {
                 $kernel->pushMiddleware($middleware);
             }
+        }
+
+        foreach ($this->middlewareAliases as $alias => $middleware) {
+            $this->app->router->aliasMiddleware($alias, $middleware);
         }
 
         foreach ($this->middleware as $group => $middlewares) {

@@ -359,6 +359,25 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                     $router->post('test-notification-channels-config', $controller('testNotificationChannelsConfig'));
                                 }
                                 );
+                                // System admin (system admins only: AdminGuard answers 403 to anyone else,
+                                // and admin.two_fa answers 403 admin_two_fa_required once an admin's grace
+                                // period under the security policy has passed without 2FA). Destructive
+                                // routes added here also take the `admin.confirmed` middleware.
+                                $router->group(
+                                    ['prefix' => 'admin', 'middleware' => [Fleetbase\Http\Middleware\AdminGuard::class, 'admin.two_fa']],
+                                    function ($router) {
+                                        $router->get('capabilities', 'AdminCapabilityController@index');
+                                        $router->get('audit-logs', 'AdminAuditLogController@index');
+                                        $router->get('audit-logs/export', 'AdminAuditLogController@export');
+                                        $router->get('audit-logs/{id}', 'AdminAuditLogController@show');
+                                        $router->post('confirm/challenge', 'AdminConfirmController@challenge')->middleware(Illuminate\Routing\Middleware\ThrottleRequests::class . ':10,1,admin-confirm-challenge');
+                                        $router->post('confirm', 'AdminConfirmController@confirm')->middleware(Illuminate\Routing\Middleware\ThrottleRequests::class . ':10,1,admin-confirm');
+                                        $router->get('security-policy', 'AdminSecurityPolicyController@show');
+                                        $router->put('security-policy', 'AdminSecurityPolicyController@update');
+                                        $router->get('retention', 'AdminRetentionController@index');
+                                        $router->put('retention', 'AdminRetentionController@update');
+                                    }
+                                );
                                 $router->group(['prefix' => 'database-backups'], function ($router) {
                                     $router->get('settings', 'DatabaseBackupController@getSettings');
                                     $router->post('settings', 'DatabaseBackupController@saveSettings');
