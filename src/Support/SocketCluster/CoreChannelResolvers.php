@@ -15,8 +15,11 @@ use Laravel\Sanctum\PersonalAccessToken;
 /**
  * The channel prefixes core owns.
  *
- * Company-wide data is visible to the company's users and API credentials. Driver and
- * customer principals only reach chats they take part in and their own user channel.
+ * Company-wide data is visible to the company's users and API credentials. Chats are not
+ * company-wide: users, drivers and customers only reach chats they take part in (and only
+ * their own chat_participant channel), while the organization's API credentials, which
+ * read any chat of the company over REST, reach every chat of their company. Drivers and
+ * customers otherwise reach only their own user channel.
  */
 class CoreChannelResolvers
 {
@@ -28,10 +31,11 @@ class CoreChannelResolvers
         $registry->register('test', [static::class, 'test']);
         $registry->register('install', [static::class, 'install']);
         $registry->register('uninstall', [static::class, 'install']);
-        $registry->registerModel('chat', ChatChannel::class, [static::class, 'participatesInChannel']);
-        $registry->registerModel('chat_channel', ChatChannel::class, [static::class, 'participatesInChannel']);
-        $registry->registerModel('chat_participant', ChatParticipant::class, [static::class, 'isParticipant']);
-        $registry->registerModel('chat_message', ChatMessage::class, [static::class, 'participatesInMessage']);
+        // Chats belong to the people in them: users must take part, as they must over REST.
+        $registry->registerModel('chat', ChatChannel::class, [static::class, 'participatesInChannel'], true);
+        $registry->registerModel('chat_channel', ChatChannel::class, [static::class, 'participatesInChannel'], true);
+        $registry->registerModel('chat_participant', ChatParticipant::class, [static::class, 'isParticipant'], true);
+        $registry->registerModel('chat_message', ChatMessage::class, [static::class, 'participatesInMessage'], true);
         $registry->registerModel('file', File::class);
     }
 

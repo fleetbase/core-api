@@ -44,7 +44,7 @@ test('every token route answers 404 while socket authentication is not configure
     $controller = new SocketAuthController();
     $request    = socket_auth_controller_request('/int/v1/socket/token');
 
-    foreach ([$controller->token($request), $controller->apiToken($request), $controller->systemToken($request)] as $response) {
+    foreach ([$controller->token($request), $controller->apiToken($request)] as $response) {
         expect($response->getStatusCode())->toBe(404)
             ->and($response->getData(true))->toBe(['error' => 'Not Found']);
     }
@@ -108,15 +108,48 @@ test('api clients receive an api, user or registered principal token', function 
         ->and($anonymous->getStatusCode())->toBe(401);
 });
 
-test('platform callers receive a short lived system token', function () {
-    SocketAuthFixtures::container();
+test('driver, customer and contact accounts never get a company-wide token', function () {
+    SocketAuthFixtures::database();
 
-    $response  = (new SocketAuthController())->systemToken(socket_auth_controller_request('/v1/socket/token'));
-    $principal = socket_auth_controller_principal($response);
+    $registry   = socket_auth_controller_registry();
+    $controller = new SocketAuthController();
 
-    expect($response->getStatusCode())->toBe(200)
-        ->and($response->getData(true)['expires_in'])->toBe(300)
-        ->and($principal->isSystem())->toBeTrue();
+    // Console route: a customer-portal session has no resolver claiming it.
+    $portal = socket_auth_controller_request('/int/v1/socket/token');
+    $portal->setUserResolver(fn () => User::query()->find('customer-a1'));
+    $portalResponse = $controller->token($portal);
+
+    // Public route: personal tokens of a customer and a driver that no resolver claims.
+    $customerResponse = $controller->apiToken(socket_auth_controller_request('/v1/socket/token', ['HTTP_AUTHORIZATION' => 'Bearer plain-token-customer-a1']));
+    $driverResponse   = $controller->apiToken(socket_auth_controller_request('/v1/socket/token', ['HTTP_AUTHORIZATION' => 'Bearer plain-token-driver-a1']));
+
+    foreach ([$portalResponse, $customerResponse, $driverResponse] as $response) {
+        expect($response->getStatusCode())->toBe(403)
+            ->and($response->getData(true)['code'])->toBe('socket_principal_unavailable')
+            ->and($response->getData(true))->not->toHaveKey('token');
+    }
+
+    // Once an extension claims the account, it gets that narrow principal on either route.
+    $registry->registerPrincipalResolver(function (Request $request, User $user) {
+        return $user->isType('customer')
+            ? new SocketPrincipal(kind: 'customer', sub: 'contact-1', cid: $user->company_uuid, ids: ['contact-1', $user->uuid])
+            : null;
+    });
+
+    $claimedPortal   = socket_auth_controller_principal($controller->token($portal));
+    $claimedCustomer = socket_auth_controller_principal($controller->apiToken(socket_auth_controller_request('/v1/socket/token', ['HTTP_AUTHORIZATION' => 'Bearer plain-token-customer-a1'])));
+    $stillDenied     = $controller->apiToken(socket_auth_controller_request('/v1/socket/token', ['HTTP_AUTHORIZATION' => 'Bearer plain-token-driver-a1']));
+
+    expect($claimedPortal->kind)->toBe('customer')
+        ->and($claimedCustomer->kind)->toBe('customer')
+        ->and($claimedCustomer->sub)->toBe('contact-1')
+        ->and($stillDenied->getStatusCode())->toBe(403);
+});
+
+test('no controller action hands out a system token', function () {
+    // A system principal follows every channel of every company; the platform token that
+    // ships inside client apps must not be enough to get one.
+    expect(method_exists(SocketAuthController::class, 'systemToken'))->toBeFalse();
 });
 
 test('the authorize endpoint re-verifies the token and answers with a cacheable decision', function () {
