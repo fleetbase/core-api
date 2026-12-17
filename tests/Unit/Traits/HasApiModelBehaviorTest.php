@@ -1561,11 +1561,14 @@ test('a filter that scopes tenants itself decides the list scope for internal re
     // Public API: the filter has no queryForPublic(), so the default clause applies.
     $public   = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/v1/records'));
 
+    // An extension's public API route: the filter has no queryForPublic(), so the default clause applies.
+    $extension = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/api/v1/records'));
     // Neither an internal nor a public API route: no filter method runs, so the default clause applies.
-    $other    = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/api/v1/records'));
+    $other     = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/storefront/records'));
 
     expect(collect($internal->items())->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2', 'record-shared'])
         ->and($public->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
+        ->and($extension->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
         ->and($other->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2']);
 });
 
@@ -1598,7 +1601,9 @@ test('only versioned routes under an extension prefix count as extension public 
         ->and($is('/v1/orders'))->toBeFalse()
         ->and($is('/int/v1/orders'))->toBeFalse()
         ->and($is('/storefront/int/v1/products'))->toBeFalse()
-        ->and($is('/storefront/products'))->toBeFalse();
+        ->and($is('/storefront/products'))->toBeFalse()
+        // A request that has not been routed.
+        ->and(Fleetbase\Support\Http::isExtensionPublicRequest(Request::create('/storefront/v1/products')))->toBeFalse();
 });
 
 test('a filter without a tenant method gets the default clause and cannot widen it with orWhere', function () {
