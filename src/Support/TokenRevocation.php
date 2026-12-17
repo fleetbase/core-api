@@ -23,6 +23,9 @@ class TokenRevocation
     public const ACCOUNT_DELETED           = 'account_deleted';
     public const ACCOUNT_DEACTIVATED       = 'account_deactivated';
     public const SESSION_EXPIRED           = 'session_expired';
+    public const ACCOUNT_SUSPENDED         = 'account_suspended';
+    public const ORGANIZATION_SUSPENDED    = 'organization_suspended';
+    public const SIGNED_OUT_BY_ADMIN       = 'signed_out_by_admin';
 
     public const REASONS = [
         self::PASSWORD_CHANGED,
@@ -30,6 +33,9 @@ class TokenRevocation
         self::ACCOUNT_DELETED,
         self::ACCOUNT_DEACTIVATED,
         self::SESSION_EXPIRED,
+        self::ACCOUNT_SUSPENDED,
+        self::ORGANIZATION_SUSPENDED,
+        self::SIGNED_OUT_BY_ADMIN,
     ];
 
     public const TTL_DAYS = 30;

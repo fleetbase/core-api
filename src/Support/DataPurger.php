@@ -56,6 +56,9 @@ class DataPurger
         'telescope_monitoring',
         'monitored_scheduled_task_logs',
         'monitored_scheduled_task_log_items',
+        // the system admin's record of what happened to the organization outlives it
+        'admin_audit_logs',
+        'admin_impersonations',
     ];
 
     /** @var array<string> Additional explicit exclusions of extension tables. */

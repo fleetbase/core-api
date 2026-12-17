@@ -4,6 +4,7 @@ namespace Fleetbase\Http\Middleware;
 
 use Fleetbase\Models\ApiCredential;
 use Fleetbase\Models\User;
+use Fleetbase\Support\AdminOrganizations;
 use Fleetbase\Support\Auth;
 use Fleetbase\Support\TokenRevocation;
 use Fleetbase\Support\Utils;
@@ -113,6 +114,12 @@ class AuthenticateOnceWithBasicAuth
             return response()->error('Oops! These api credentials have expired', 401);
         }
 
+        // A system admin suspended or archived the organization: its keys stop working.
+        $credentialCompany = $connection === 'mysql' && $apiCredential->relationLoaded('company') ? $apiCredential->company : $apiCredential->company_uuid;
+        if (AdminOrganizations::isRestricted($credentialCompany)) {
+            return AdminOrganizations::restrictedResponse($credentialCompany);
+        }
+
         // Login user
         //
         // Fails when the credential's creating user no longer resolves — the credential has
@@ -155,6 +162,12 @@ class AuthenticateOnceWithBasicAuth
             // Make sure company is set
             if (!Str::isUuid($sanctumToken->tokenable->company_uuid)) {
                 return response()->error('Oops! The api credentials provided were not valid', 401);
+            }
+
+            // The person's organization was suspended or archived by a system admin. System
+            // admins keep their access, so they can still reach the organization to restore it.
+            if (!$sanctumToken->tokenable->isAdmin() && AdminOrganizations::isRestricted($sanctumToken->tokenable->company_uuid)) {
+                return AdminOrganizations::restrictedResponse($sanctumToken->tokenable->company_uuid);
             }
 
             // Set user to session
