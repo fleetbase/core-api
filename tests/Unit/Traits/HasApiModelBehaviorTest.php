@@ -267,6 +267,26 @@ class HasApiModelBehaviorTenantFilteredRecord extends HasApiModelBehaviorRecord
     }
 }
 
+/**
+ * A filter that owns tenant scoping on public routes and spans companies there, like a
+ * Storefront network listing the products of member stores from several organizations.
+ */
+class HasApiModelBehaviorPublicScopedFilter extends Filter
+{
+    public function queryForPublic(): void
+    {
+        $this->builder->whereIn('uuid', ['record-1', 'record-3']);
+    }
+}
+
+class HasApiModelBehaviorPublicScopedRecord extends HasApiModelBehaviorRecord
+{
+    public function getFilter(): string
+    {
+        return HasApiModelBehaviorPublicScopedFilter::class;
+    }
+}
+
 /** A filter with a parameter method that adds a top-level orWhere and no tenant method. */
 class HasApiModelBehaviorOrWhereFilter extends Filter
 {
@@ -1547,6 +1567,38 @@ test('a filter that scopes tenants itself decides the list scope for internal re
     expect(collect($internal->items())->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2', 'record-shared'])
         ->and($public->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2'])
         ->and($other->pluck('uuid')->sort()->values()->all())->toBe(['record-1', 'record-2']);
+});
+
+test('an extension public route lets the filter scope the list, as core public routes do', function () {
+    $capsule = has_api_model_behavior_database();
+    has_api_model_behavior_seed_records($capsule);
+    has_api_model_behavior_fast_paginate();
+    session(['user' => 'session-user', 'company' => 'company-a']);
+
+    $model = new HasApiModelBehaviorPublicScopedRecord();
+    $uuids = fn ($results) => collect(method_exists($results, 'items') ? $results->items() : $results)->pluck('uuid')->sort()->values()->all();
+
+    // An extension's public API (storefront/v1/...) and core's (v1/...): the filter decides,
+    // here including company-b's record-3.
+    $extension = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/storefront/v1/records'));
+    $core      = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/v1/records'));
+    // An extension's internal route: the filter has no queryForInternal(), so the default clause applies.
+    $internal  = $model->queryFromRequest(has_api_model_behavior_request(['limit' => 100], '/storefront/int/v1/records'));
+
+    expect($uuids($extension))->toBe(['record-1', 'record-3'])
+        ->and($uuids($core))->toBe(['record-1', 'record-3'])
+        ->and($uuids($internal))->toBe(['record-1', 'record-2']);
+});
+
+test('only versioned routes under an extension prefix count as extension public requests', function () {
+    $is = fn (string $uri) => Fleetbase\Support\Http::isExtensionPublicRequest(has_api_model_behavior_request([], $uri));
+
+    expect($is('/storefront/v1/products'))->toBeTrue()
+        ->and($is('/ledger/v1/wallet'))->toBeTrue()
+        ->and($is('/v1/orders'))->toBeFalse()
+        ->and($is('/int/v1/orders'))->toBeFalse()
+        ->and($is('/storefront/int/v1/products'))->toBeFalse()
+        ->and($is('/storefront/products'))->toBeFalse();
 });
 
 test('a filter without a tenant method gets the default clause and cannot widen it with orWhere', function () {

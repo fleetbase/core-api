@@ -54,6 +54,31 @@ class Http extends HttpClient
     }
 
     /**
+     * Whether the request is to an extension's public API, such as `storefront/v1/products`:
+     * a versioned (`v1`) route under an extension prefix, and not an internal (`int`) one.
+     *
+     * isPublicRequest() stays limited to core's own `v1/` routes, because resources use it to
+     * choose what they show. This only lets an extension's filter scope its public lists.
+     */
+    public static function isExtensionPublicRequest(?Request $request = null): bool
+    {
+        $request = $request ?? request();
+        $route   = $request->route();
+
+        if ($route === null) {
+            return false;
+        }
+
+        $segments = explode('/', ltrim((string) $route->uri(), '/'));
+
+        if (count($segments) < 2 || in_array($segments[0], ['v1', 'int'], true) || in_array('int', $segments, true)) {
+            return false;
+        }
+
+        return in_array('v1', array_slice($segments, 1), true);
+    }
+
+    /**
      * Parses the sort request parameter and returns the sort param and direction of sort.
      */
     public static function useSort($sort): array
