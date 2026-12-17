@@ -627,6 +627,41 @@ test('users list by view with counts and the U shape', function () {
         ->and(array_column($searched['users'], 'uuid'))->toBe(['customer-1']);
 });
 
+test('users carry their role and filter by role and 2FA', function () {
+    moderation_fixture();
+    Setting::configure('user.owner-1.2fa', ['enabled' => true, 'method' => 'sms']);
+    Setting::configure('user.member-1.2fa', ['enabled' => false]);
+    User::where('uuid', 'customer-1')->update(['type' => 'driver']);
+    $controller = new AdminUserController();
+    $list       = fn (array $params) => $controller->index(moderation_request('GET', $params + ['sort' => 'name'], moderation_user('admin-1')))->getData(true);
+
+    // owner-2 owns Beta, Oldco and Idle; owner-1 owns Acme; Mia owns nothing.
+    expect(array_column($list([])['users'], 'role', 'uuid'))->toBe([
+        'owner-1'    => 'owner',
+        'owner-2'    => 'owner',
+        'customer-1' => 'driver',
+        'member-1'   => 'staff',
+        'admin-1'    => 'admin',
+        'admin-2'    => 'admin',
+    ])
+        ->and(array_column($list(['role' => 'owner'])['users'], 'uuid'))->toBe(['owner-1', 'owner-2'])
+        ->and(array_column($list(['role' => 'staff'])['users'], 'uuid'))->toBe(['member-1'])
+        ->and(array_column($list(['role' => 'admin'])['users'], 'uuid'))->toBe(['admin-1', 'admin-2'])
+        ->and(array_column($list(['role' => 'driver'])['users'], 'uuid'))->toBe(['customer-1'])
+        ->and(array_column($list(['role' => 'customer'])['users'], 'uuid'))->toBe([])
+        ->and(array_column($list(['role' => 'nobody'])['users'], 'uuid'))->toHaveCount(6)
+        ->and(array_column($list(['two_factor' => 'on'])['users'], 'uuid'))->toBe(['owner-1'])
+        ->and(array_column($list(['two_factor' => 'off'])['users'], 'uuid'))->toBe(['owner-2', 'customer-1', 'member-1', 'admin-1', 'admin-2'])
+        ->and(array_column($list(['two_factor' => 'on', 'role' => 'staff'])['users'], 'uuid'))->toBe([])
+        ->and($list(['role' => 'owner'])['meta']['total'])->toBe(2);
+
+    // An owner of a deleted organization only is staff.
+    Company::where('uuid', 'company-acme')->delete();
+    expect(array_column($list(['role' => 'owner'])['users'], 'uuid'))->toBe(['owner-2'])
+        ->and(AdminUsers::roleOf(moderation_user('owner-1')))->toBe('staff')
+        ->and(AdminUsers::roleOf(moderation_user('owner-2')))->toBe('owner');
+});
+
 test('user detail carries memberships, the admin block and session counts', function () {
     moderation_fixture();
     $controller = new AdminUserController();

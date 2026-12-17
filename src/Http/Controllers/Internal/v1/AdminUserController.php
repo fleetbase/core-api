@@ -42,7 +42,7 @@ class AdminUserController extends Controller
         $view  = in_array($view, AdminUsers::VIEWS, true) ? $view : 'all';
         $limit = min(static::MAX_LIMIT, max(1, (int) $request->input('limit', static::DEFAULT_LIMIT)));
         $page  = max(1, (int) $request->input('page', 1));
-        $query = AdminUsers::query($view, $request->input('query'), $request->input('company'));
+        $query = AdminUsers::query($view, $request->input('query'), $request->input('company'), $request->input('role'), $request->input('two_factor'));
         $total = (clone $query)->count();
 
         $sort      = (string) $request->input('sort', '-created_at');
