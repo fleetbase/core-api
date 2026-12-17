@@ -6,6 +6,7 @@ use Fleetbase\Http\Controllers\Controller;
 use Fleetbase\Http\Requests\AdminRequest;
 use Fleetbase\Jobs\RunDatabaseBackup;
 use Fleetbase\Models\DatabaseBackup;
+use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\DatabaseBackupSettings;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Http\JsonResponse;
@@ -45,7 +46,11 @@ class DatabaseBackupController extends Controller
             'notify_emails.*'   => ['email'],
         ]);
 
-        return response()->json($this->settingsPayload(DatabaseBackupSettings::store($validated)));
+        $before   = DatabaseBackupSettings::settings();
+        $settings = DatabaseBackupSettings::store($validated);
+        $this->audit('backup.settings_updated', $before, $settings);
+
+        return response()->json($this->settingsPayload($settings));
     }
 
     /**
@@ -53,7 +58,11 @@ class DatabaseBackupController extends Controller
      */
     public function resetSettings(AdminRequest $request): JsonResponse
     {
-        return response()->json($this->settingsPayload(DatabaseBackupSettings::reset()));
+        $before   = DatabaseBackupSettings::settings();
+        $settings = DatabaseBackupSettings::reset();
+        $this->audit('backup.settings_reset', $before, $settings);
+
+        return response()->json($this->settingsPayload($settings));
     }
 
     /**
@@ -95,5 +104,21 @@ class DatabaseBackupController extends Controller
             'last_run'     => $lastRun?->toAdminArray(),
             'last_success' => $lastSuccess?->toAdminArray(),
         ];
+    }
+
+    /**
+     * Record a change to the backup settings in the admin audit log.
+     */
+    protected function audit(string $action, array $before, array $after): void
+    {
+        [$before, $after] = AdminAudit::changes($before, $after);
+
+        AdminAudit::record($action, [
+            'subject_type' => 'setting',
+            'subject_uuid' => 'database_backups',
+            'subject_name' => 'Database backups',
+            'before'       => $before,
+            'after'        => $after,
+        ]);
     }
 }

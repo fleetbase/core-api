@@ -57,6 +57,10 @@ class Auth extends Authentication
      */
     public static function denyConsoleLogin(?User $user): ?\Illuminate\Http\JsonResponse
     {
+        if (AdminUsers::isSuspended($user)) {
+            return response()->error('This account has been suspended.', 403, ['code' => 'account_suspended']);
+        }
+
         if (!$user instanceof User || $user->canAccessConsole()) {
             return null;
         }
@@ -276,6 +280,31 @@ class Auth extends Authentication
     public static function clearPasswordSetupPending(User $user): void
     {
         Setting::where('key', 'user.' . $user->uuid . '.password_setup_pending')->delete();
+
+        // A one-time password a system admin issued has now been replaced.
+        if ($user->getMeta(AdminUsers::META_PASSWORD_CHANGE_REQUIRED)) {
+            $meta = $user->getAllMeta();
+            unset($meta[AdminUsers::META_PASSWORD_CHANGE_REQUIRED]);
+            $user->forceFill(['meta' => $meta])->saveQuietly();
+        }
+    }
+
+    /**
+     * Record a sign-in in the activity log (`auth` / `signed_in`), for Admin → Users → Activity.
+     * Never fails the sign-in.
+     */
+    public static function logSignIn(User $user, ?Request $request = null, string $method = 'password'): void
+    {
+        try {
+            activity('auth')
+                ->causedBy($user)
+                ->performedOn($user)
+                ->withProperties(['method' => $method, 'ip' => $request?->ip(), 'user_agent' => $request ? Str::limit((string) $request->userAgent(), 255, '') : null])
+                ->event('signed_in')
+                ->log('Signed in');
+        } catch (\Throwable $e) {
+            // the activity log is optional here
+        }
     }
 
     /**

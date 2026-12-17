@@ -4,6 +4,7 @@ namespace Fleetbase\Http\Controllers\Internal\v1;
 
 use Fleetbase\Http\Controllers\Controller;
 use Fleetbase\Http\Requests\TwoFaValidationRequest;
+use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\Auth;
 use Fleetbase\Support\TwoFactorAuth;
 use Illuminate\Http\Request;
@@ -38,7 +39,17 @@ class TwoFaController extends Controller
         if (isset($twoFaSettings['enabled']) && $twoFaSettings['enabled'] === false) {
             $twoFaSettings['enforced'] = false;
         }
+        $before        = TwoFactorAuth::getTwoFaConfiguration()?->value;
         $settings      = TwoFactorAuth::configureTwoFaSettings($twoFaSettings);
+
+        [$changedBefore, $changedAfter] = AdminAudit::changes((array) $before, (array) $settings->value);
+        AdminAudit::record('two_fa.policy_updated', [
+            'subject_type' => 'setting',
+            'subject_uuid' => 'two_fa',
+            'subject_name' => 'Two-factor authentication policy',
+            'before'       => $changedBefore,
+            'after'        => $changedAfter,
+        ]);
 
         return response()->json($settings->value);
     }

@@ -5,6 +5,9 @@ namespace Fleetbase\Http\Middleware;
 use Fleetbase\Support\Auth;
 use Illuminate\Http\Request;
 
+/**
+ * System admins only. Guards the int/v1/admin/ group; anyone else gets 403.
+ */
 class AdminGuard
 {
     /**
@@ -12,15 +15,13 @@ class AdminGuard
      */
     public function handle(Request $request, \Closure $next)
     {
-        if (auth()->check()) {
-            /** @var \Fleetbase\Models\User $user */
-            $user = Auth::getUserFromSession($request);
+        /** @var \Fleetbase\Models\User|null $user */
+        $user = Auth::getUserFromSession($request);
 
-            if ($user->isAdmin()) {
-                return $next($request);
-            }
+        if ($user && $user->isAdmin()) {
+            return $next($request);
         }
 
-        return response()->error('User is not authorized to access this resource.', 401);
+        return response()->error('User is not authorized to access this resource.', 403);
     }
 }

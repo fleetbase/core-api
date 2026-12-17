@@ -23,6 +23,7 @@ use Fleetbase\Models\Role;
 use Fleetbase\Models\User;
 use Fleetbase\Models\VerificationCode;
 use Fleetbase\Notifications\UserForgotPassword;
+use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\Auth;
 use Fleetbase\Support\TwoFactorAuth;
 use Fleetbase\Support\Utils;
@@ -125,8 +126,15 @@ class AuthController extends Controller
         // Login
         $user->updateLastLogin();
         $token = $user->createToken($user->uuid);
+        Auth::logSignIn($user, $request, 'password');
 
-        return response()->json(['token' => $token->plainTextToken, 'type' => $user->getType()]);
+        $response = ['token' => $token->plainTextToken, 'type' => $user->getType()];
+        // A system admin issued a one-time password: the console asks for a new one first.
+        if ($user->getMeta(\Fleetbase\Support\AdminUsers::META_PASSWORD_CHANGE_REQUIRED)) {
+            $response['password_change_required'] = true;
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -987,6 +995,13 @@ class AuthController extends Controller
             return response()->error($e->getMessage());
         }
 
+        AdminAudit::record('impersonation.started', [
+            'admin'   => $currentUser,
+            'subject' => $targetUser,
+            'company' => $targetUser->company_uuid,
+            'reason'  => $request->input('reason'),
+        ]);
+
         return response()->json(['status' => 'ok', 'token' => $token->plainTextToken]);
     }
 
@@ -1011,6 +1026,11 @@ class AuthController extends Controller
             return response()->error('The impersonator does not have permissions. Logout.');
         }
 
+        // Who was being impersonated, for the audit log, before the session switches back.
+        $impersonated     = Auth::getUserFromSession(request());
+        $impersonatedUuid = $impersonated?->uuid;
+        $impersonatedName = $impersonated?->name;
+
         try {
             Auth::setSession($impersonator);
             session()->remove('impersonator');
@@ -1018,6 +1038,13 @@ class AuthController extends Controller
         } catch (\Exception $e) {
             return response()->error($e->getMessage());
         }
+
+        AdminAudit::record('impersonation.ended', [
+            'admin'        => $impersonator,
+            'subject_type' => 'user',
+            'subject_uuid' => $impersonatedUuid,
+            'subject_name' => $impersonatedName,
+        ]);
 
         return response()->json(['status' => 'ok', 'token' => $token->plainTextToken]);
     }

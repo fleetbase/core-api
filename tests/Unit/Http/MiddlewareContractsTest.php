@@ -1307,6 +1307,40 @@ namespace {
             ]);
     });
 
+    test('basic auth middleware answers 403 for the keys and personal tokens of a suspended or archived organization', function () {
+        $capsule = middleware_contracts_basic_auth_database();
+        $db      = $capsule->getConnection('mysql');
+        $db->getSchemaBuilder()->table('companies', function ($table) {
+            $table->string('status')->nullable();
+        });
+        $db->table('companies')->where('uuid', 'company-1')->update(['status' => 'suspended']);
+        $db->table('companies')->where('uuid', '550e8400-e29b-41d4-a716-446655440000')->update(['status' => 'archived']);
+        session()->flush();
+
+        $handle = function (string $bearer) {
+            $continued = false;
+            $response  = (new AuthenticateOnceWithBasicAuth())->handle(
+                Request::create('/v1/orders', 'GET', [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer ' . $bearer]),
+                function () use (&$continued) {
+                    $continued = true;
+
+                    return new JsonResponse(['ok' => true]);
+                }
+            );
+
+            return [$continued, $response];
+        };
+
+        [$keyContinued, $keyResponse]     = $handle('flb_live_auth');
+        [$tokenContinued, $tokenResponse] = $handle('plain-valid-company-token');
+
+        expect($keyContinued)->toBeFalse()
+            ->and($keyResponse->getStatusCode())->toBe(403)
+            ->and($keyResponse->getData(true)['code'])->toBe('organization_suspended')
+            ->and($tokenContinued)->toBeFalse()
+            ->and($tokenResponse->getStatusCode())->toBe(403);
+    });
+
     test('basic auth middleware rejects revoked credentials', function () {
         // The credential lookup uses withoutGlobalScopes(), which strips SoftDeletingScope
         // along with ExpiryScope. Expiry is re-applied in PHP; soft-deletion was not, so a
@@ -1759,12 +1793,12 @@ namespace {
         );
 
         expect($guestContinued)->toBeFalse()
-            ->and($guestResponse->getStatusCode())->toBe(401)
+            ->and($guestResponse->getStatusCode())->toBe(403)
             ->and($guestResponse->getData(true))->toBe(['errors' => ['User is not authorized to access this resource.']])
             ->and($adminContinued)->toBeTrue()
             ->and($adminResponse->getData(true))->toBe(['ok' => true])
             ->and($standardContinued)->toBeFalse()
-            ->and($standardResponse->getStatusCode())->toBe(401)
+            ->and($standardResponse->getStatusCode())->toBe(403)
             ->and($standardResponse->getData(true))->toBe(['errors' => ['User is not authorized to access this resource.']]);
     });
 

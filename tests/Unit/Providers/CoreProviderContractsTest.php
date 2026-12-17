@@ -210,6 +210,13 @@ namespace {
     {
         public array $groups = [];
 
+        public array $aliases = [];
+
+        public function aliasMiddleware(string $alias, string $middleware): void
+        {
+            $this->aliases[$alias] = $middleware;
+        }
+
         public function pushMiddlewareToGroup(string $group, string $middleware): void
         {
             $this->groups[$group][] = $middleware;
@@ -927,7 +934,11 @@ namespace {
         expect($kernel->middlewares)->toBe($provider->globalMiddlewares)
             ->and($router->groups['fleetbase.protected'])->toBe($provider->middleware['fleetbase.protected'])
             ->and($router->groups['fleetbase.api'])->toBe($provider->middleware['fleetbase.api'])
-            ->and($router->groups['fleetbase.platform-api'])->toBe($provider->middleware['fleetbase.platform-api']);
+            ->and($router->groups['fleetbase.platform-api'])->toBe($provider->middleware['fleetbase.platform-api'])
+            ->and($router->aliases)->toBe([
+                'admin.confirmed' => Fleetbase\Http\Middleware\RequireAdminConfirmation::class,
+                'admin.two_fa'    => Fleetbase\Http\Middleware\EnforceAdminTwoFa::class,
+            ]);
     });
 
     test('event service provider maps lifecycle framework and webhook events to their handlers', function () {
@@ -1001,26 +1012,31 @@ namespace {
                     ['loadMigrationsFrom', dirname(__DIR__, 3) . '/src/Providers/../../migrations'],
                     ['loadViewsFrom', dirname(__DIR__, 3) . '/src/Providers/../../views', 'fleetbase']
                 )
-                ->and($provider->schedule->commands)->toHaveCount(11)
+                ->and($provider->schedule->commands)->toHaveCount(13)
                 ->and(array_map(fn ($event) => $event->name, $provider->schedule->commands))->toBe([
                     'cache:prune-stale-tags',
-                    'model:prune',
-                    'purge:api-logs --force --no-interaction --days 2 --keep-backups=30',
-                    'purge:webhook-logs --force --no-interaction --days 2 --keep-backups=30',
-                    'purge:activity-logs --force --no-interaction --days 2 --keep-backups=30',
-                    'purge:scheduled-task-logs --force --no-interaction --days 1 --keep-backups=30',
+                    'purge:api-logs --force --no-interaction --retention --keep-backups=30',
+                    'purge:webhook-logs --force --no-interaction --retention --keep-backups=30',
+                    'purge:activity-logs --force --no-interaction --retention --keep-backups=30',
+                    'purge:scheduled-task-logs --force --no-interaction --retention --keep-backups=30',
+                    'purge:admin-audit-logs --force --no-interaction --retention --keep-backups=30',
+                    'purge:archived-organizations --force --no-interaction',
+                    'admin:expire-access',
                     'model:prune',
                     'oauth-server:prune',
                     'telemetry:ping',
                     'updates:check',
                     'sandbox:sync',
                 ])
-                ->and($provider->schedule->commands[1]->parameters)->toBe(['--model' => Spatie\ScheduleMonitor\Models\MonitoredScheduledTaskLogItem::class])
-                ->and($provider->schedule->commands[6]->parameters)->toBe(['--model' => Fleetbase\Models\OAuthState::class])
-                ->and($provider->schedule->commands[6]->methods)->toBe([['hourly']])
-                ->and($provider->schedule->commands[7]->methods)->toBe([['daily']])
+                ->and($provider->schedule->commands[1]->methods)->toBe([['twiceDaily', 1, 13]])
+                ->and($provider->schedule->commands[5]->methods)->toBe([['dailyAt', '02:30']])
+                ->and($provider->schedule->commands[6]->methods)->toBe([['dailyAt', '03:00'], ['withoutOverlapping']])
+                ->and($provider->schedule->commands[7]->methods)->toBe([['hourly'], ['withoutOverlapping']])
+                ->and($provider->schedule->commands[8]->parameters)->toBe(['--model' => Fleetbase\Models\OAuthState::class])
+                ->and($provider->schedule->commands[8]->methods)->toBe([['hourly']])
                 ->and($provider->schedule->commands[9]->methods)->toBe([['daily']])
-                ->and($provider->schedule->commands[10]->methods)->toBe([['hourly'], ['name', 'sandbox-sync'], ['withoutOverlapping']])
+                ->and($provider->schedule->commands[11]->methods)->toBe([['daily']])
+                ->and($provider->schedule->commands[12]->methods)->toBe([['hourly'], ['name', 'sandbox-sync'], ['withoutOverlapping']])
                 ->and($provider->schedule->jobs)->toHaveCount(1)
                 ->and($provider->schedule->jobs[0]->name)->toBe(Fleetbase\Jobs\MaterializeSchedulesJob::class)
                 ->and($provider->schedule->jobs[0]->methods)->toBe([['dailyAt', '01:00'], ['name', 'materialize-schedules'], ['withoutOverlapping']])
