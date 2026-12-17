@@ -23,6 +23,7 @@ use Fleetbase\Models\Role;
 use Fleetbase\Models\User;
 use Fleetbase\Models\VerificationCode;
 use Fleetbase\Notifications\UserForgotPassword;
+use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\Auth;
 use Fleetbase\Support\TwoFactorAuth;
 use Fleetbase\Support\Utils;
@@ -987,6 +988,13 @@ class AuthController extends Controller
             return response()->error($e->getMessage());
         }
 
+        AdminAudit::record('impersonation.started', [
+            'admin'   => $currentUser,
+            'subject' => $targetUser,
+            'company' => $targetUser->company_uuid,
+            'reason'  => $request->input('reason'),
+        ]);
+
         return response()->json(['status' => 'ok', 'token' => $token->plainTextToken]);
     }
 
@@ -1011,6 +1019,11 @@ class AuthController extends Controller
             return response()->error('The impersonator does not have permissions. Logout.');
         }
 
+        // Who was being impersonated, for the audit log, before the session switches back.
+        $impersonated     = Auth::getUserFromSession(request());
+        $impersonatedUuid = $impersonated?->uuid;
+        $impersonatedName = $impersonated?->name;
+
         try {
             Auth::setSession($impersonator);
             session()->remove('impersonator');
@@ -1018,6 +1031,13 @@ class AuthController extends Controller
         } catch (\Exception $e) {
             return response()->error($e->getMessage());
         }
+
+        AdminAudit::record('impersonation.ended', [
+            'admin'        => $impersonator,
+            'subject_type' => 'user',
+            'subject_uuid' => $impersonatedUuid,
+            'subject_name' => $impersonatedName,
+        ]);
 
         return response()->json(['status' => 'ok', 'token' => $token->plainTextToken]);
     }

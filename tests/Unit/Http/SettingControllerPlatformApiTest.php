@@ -207,3 +207,25 @@ test('revoke platform api token clears token settings and does not expose the ol
         ->and(PlatformApi::tokenHash())->toBeNull()
         ->and(PlatformApi::validateToken($token))->toBeFalse();
 });
+
+test('rotating and revoking the platform api token are recorded in the admin audit log without the token', function () {
+    setting_controller_platform_api_fixtures();
+    Carbon::setTestNow(Carbon::parse('2026-07-18 03:00:00'));
+    app()->instance('db.schema', app('db')->connection('mysql')->getSchemaBuilder());
+    Facade::clearResolvedInstance('db.schema');
+    (require __DIR__ . '/../../../migrations/2026_12_17_000001_create_admin_audit_logs_table.php')->up();
+
+    $token = (new SettingController())->rotatePlatformApiToken(setting_controller_platform_api_request())->getData(true)['token'];
+    (new SettingController())->revokePlatformApiToken(setting_controller_platform_api_request());
+
+    $logs = Fleetbase\Models\AdminAuditLog::orderBy('id')->get();
+    $raw  = json_encode(app('db')->connection('mysql')->table('admin_audit_logs')->get());
+
+    expect($logs->pluck('action')->all())->toBe(['platform_token.rotated', 'platform_token.revoked'])
+        ->and($logs[0]->group)->toBe('security')
+        ->and($logs[0]->subject_type)->toBe('token')
+        ->and($logs[0]->before['configured'])->toBeFalse()
+        ->and($logs[0]->after['configured'])->toBeTrue()
+        ->and($logs[1]->after['configured'])->toBeFalse()
+        ->and($raw)->not->toContain($token);
+});
