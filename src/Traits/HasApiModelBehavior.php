@@ -974,7 +974,9 @@ trait HasApiModelBehavior
      * Whether the model's HTTP filter scopes this request to a tenant itself.
      *
      * Mirrors Filter::apply(): queryForInternal() runs for internal requests and
-     * queryForPublic() for public API requests.
+     * queryForPublic() for public API requests, core's (`v1/`) and an extension's
+     * (`storefront/v1/`). An extension whose public lists span companies, such as a
+     * Storefront network of stores from several organizations, scopes them in its filter.
      */
     protected function httpFilterScopesTenant(Request $request): bool
     {
@@ -987,7 +989,7 @@ trait HasApiModelBehavior
             return method_exists($filter, 'queryForInternal');
         }
 
-        if (Http::isPublicRequest($request)) {
+        if (Http::isPublicRequest($request) || Http::isExtensionPublicRequest($request)) {
             return method_exists($filter, 'queryForPublic');
         }
 
