@@ -1591,6 +1591,31 @@ test('user controller current endpoint bypasses server cache when user cache is 
         ->and($payload['user']['session_status'])->toBe('active');
 });
 
+test('user controller current endpoint adds a system admin two factor standing outside the cache', function () {
+    user_controller_database();
+    $admin = user_controller_user('admin-1');
+
+    $first = user_controller()->current(user_controller_request('GET', [], $admin, 'current'));
+
+    Fleetbase\Support\AdminSecurityPolicy::update(['admin_two_fa_required' => true, 'admin_two_fa_grace_days' => 7]);
+    $required = user_controller()->current(user_controller_request('GET', [], $admin, 'current'));
+
+    Carbon::setTestNow(Carbon::now()->addDays(8));
+    $blocked = user_controller()->current(user_controller_request('GET', [], $admin, 'current'));
+
+    $owner = user_controller()->current(user_controller_request('GET', [], user_controller_user('owner-1'), 'current'));
+    config(['fleetbase.user_cache.enabled' => false]);
+    $uncached = user_controller()->current(user_controller_request('GET', [], $admin, 'current'));
+
+    expect($first->getData(true)['user']['admin_two_fa'])->toBe(['required' => false, 'enabled' => false, 'grace_ends_at' => null, 'blocked' => false])
+        ->and($required->headers->get('X-Cache-Hit'))->toBe('true')
+        ->and($required->getData(true)['user']['admin_two_fa'])->toBe(['required' => true, 'enabled' => false, 'grace_ends_at' => '2026-07-25T10:00:00+00:00', 'blocked' => false])
+        ->and($required->getEtag())->not->toBe($first->getEtag())
+        ->and($blocked->getData(true)['user']['admin_two_fa']['blocked'])->toBeTrue()
+        ->and($owner->getData(true)['user'])->not->toHaveKey('admin_two_fa')
+        ->and($uncached->getData(true)['user']['admin_two_fa']['blocked'])->toBeTrue();
+});
+
 test('user controller reads writes and returns current user two factor settings', function () {
     user_controller_database();
     $user = user_controller_user('owner-1');
