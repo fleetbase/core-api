@@ -250,7 +250,8 @@ test('auth and webhook request classes keep validation and authorization contrac
     $updateWebhook = WebhookEndpointRequest::create('/int/v1/webhook-endpoints/webhook_123', 'PUT');
 
     expect($loginRules['identity'])->toBe(['required', 'string'])
-        ->and($loginRules['password'])->toBe(['required'])
+        ->and($loginRules['password'])->toBe(['required_without:authToken', 'nullable', 'string'])
+        ->and($loginRules['authToken'])->toBe(['nullable', 'string'])
         ->and($loginMessages['identity.required'])->toBe('An email address or phone number is required.')
         ->and((new UserForgotPasswordRequest())->authorize())->toBeTrue()
         ->and((new UserForgotPasswordRequest())->rules()['email'])->toBe(['required', 'email'])
