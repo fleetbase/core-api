@@ -126,8 +126,15 @@ class AuthController extends Controller
         // Login
         $user->updateLastLogin();
         $token = $user->createToken($user->uuid);
+        Auth::logSignIn($user, $request, 'password');
 
-        return response()->json(['token' => $token->plainTextToken, 'type' => $user->getType()]);
+        $response = ['token' => $token->plainTextToken, 'type' => $user->getType()];
+        // A system admin issued a one-time password: the console asks for a new one first.
+        if ($user->getMeta(\Fleetbase\Support\AdminUsers::META_PASSWORD_CHANGE_REQUIRED)) {
+            $response['password_change_required'] = true;
+        }
+
+        return response()->json($response);
     }
 
     /**

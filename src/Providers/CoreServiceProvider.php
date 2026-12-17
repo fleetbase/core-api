@@ -58,6 +58,8 @@ class CoreServiceProvider extends ServiceProvider
             \Illuminate\Session\Middleware\StartSession::class,
             'auth:sanctum',
             \Fleetbase\Http\Middleware\SetupFleetbaseSession::class,
+            // Suspended accounts (403) and impersonation tokens (expiry, read-only, tagging).
+            \Fleetbase\Http\Middleware\GuardImpersonation::class,
             \Fleetbase\Http\Middleware\AuthorizationGuard::class,
             \Fleetbase\Http\Middleware\TrackPresence::class,
             \Fleetbase\Http\Middleware\ValidateETag::class,
@@ -88,6 +90,17 @@ class CoreServiceProvider extends ServiceProvider
             \Fleetbase\Http\Middleware\GatePersonalAccessToken::class,
             \Fleetbase\Http\Middleware\IdempotentRequest::class,
         ],
+    ];
+
+    /**
+     * Admin console capabilities core's moderation routes provide (PR B).
+     *
+     * @var array<int, string>
+     */
+    public const ADMIN_MODERATION_CAPABILITIES = [
+        'org_moderation', 'org_archive', 'org_limits', 'org_update',
+        'user_directory', 'user_moderation', 'user_sessions', 'user_two_fa_reset', 'user_admin_grant',
+        'user_password_reset', 'user_verify', 'user_activity', 'impersonation',
     ];
 
     /**
@@ -126,6 +139,8 @@ class CoreServiceProvider extends ServiceProvider
         \Fleetbase\Console\Commands\PurgeActivityLogs::class,
         \Fleetbase\Console\Commands\PurgeScheduledTaskLogs::class,
         \Fleetbase\Console\Commands\PurgeAdminAuditLogs::class,
+        \Fleetbase\Console\Commands\PurgeArchivedOrganizations::class,
+        \Fleetbase\Console\Commands\ExpireAdminAccess::class,
         \Fleetbase\Console\Commands\PurgeOrphanedModelRecords::class,
         \Fleetbase\Console\Commands\DeleteUser::class,
         \Fleetbase\Console\Commands\CreateFirstAdmin::class,
@@ -262,6 +277,11 @@ class CoreServiceProvider extends ServiceProvider
             $schedule->command('purge:activity-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
             $schedule->command('purge:scheduled-task-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
             $schedule->command('purge:admin-audit-logs --force --no-interaction --retention --keep-backups=30')->dailyAt('02:30');
+            // Archived organizations: the owner is emailed 7 days before, then the data is backed
+            // up and deleted once purge_at (archived_at + the archived_organizations retention) passes.
+            $schedule->command('purge:archived-organizations --force --no-interaction')->dailyAt('03:00')->withoutOverlapping();
+            // Admin grants past their expiry and impersonations past theirs are closed and logged.
+            $schedule->command('admin:expire-access')->hourly()->withoutOverlapping();
             // Expired OAuth state/handoff/registration-intent rows. Hourly because these
             // are high-churn and short-lived; the model keeps a day's grace past expiry so a
             // support investigation can still tell an expired token from one that never existed.
@@ -283,6 +303,7 @@ class CoreServiceProvider extends ServiceProvider
             \Fleetbase\Support\DatabaseBackupSettings::schedule($schedule);
         });
         $this->registerObservers();
+        $this->registerAdminModeration();
         $this->registerMigrationCompatibility();
         $this->registerExpansionsFrom();
         $this->registerTransformers();
@@ -515,6 +536,36 @@ class CoreServiceProvider extends ServiceProvider
     /**
      * Register the model observers defined by the service provider.
      */
+    /**
+     * System admin moderation (organizations, users, impersonation): its capability keys, and
+     * activity log entries written during an impersonation carry the impersonation's uuid.
+     */
+    public function registerAdminModeration(): void
+    {
+        \Fleetbase\Support\AdminCapabilities::register(static::ADMIN_MODERATION_CAPABILITIES);
+
+        $models = array_unique(array_filter([
+            config('activitylog.activity_model'),
+            \Spatie\Activitylog\Models\Activity::class,
+            \Fleetbase\Models\Activity::class,
+        ], fn ($class) => is_string($class) && class_exists($class)));
+
+        foreach ($models as $model) {
+            $model::creating(function ($activity) {
+                try {
+                    $impersonation = request()->attributes->get(\Fleetbase\Support\AdminAudit::IMPERSONATION_ATTRIBUTE);
+                } catch (\Throwable $e) {
+                    return;
+                }
+
+                if ($impersonation) {
+                    $properties           = collect($activity->properties ?? []);
+                    $activity->properties = $properties->put('impersonation_uuid', $impersonation);
+                }
+            });
+        }
+    }
+
     public function registerObservers(): void
     {
         foreach ($this->observers as $model => $observer) {
