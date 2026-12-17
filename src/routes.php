@@ -227,6 +227,10 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                         // the socket server learns the effective settings, including the switch.
                         $router->get('socket/config', [Fleetbase\Http\Controllers\SocketAuthController::class, 'config'])
                             ->middleware(Fleetbase\Http\Middleware\VerifySocketSignature::class . ':' . Fleetbase\Http\Middleware\VerifySocketSignature::KEY_ONLY);
+                        // A backup file behind a short-lived signed link from
+                        // database-backups/runs/{id}/download: the signature is the authorization.
+                        $router->get('database-backups/runs/{id}/file', 'DatabaseBackupController@file')
+                            ->middleware(Fleetbase\Http\Middleware\ThrottleRequests::class);
                         $router->group(
                             ['prefix' => 'two-fa', 'middleware' => [Fleetbase\Http\Middleware\ThrottleRequests::class]],
                             function ($router) {
@@ -376,6 +380,29 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                         $router->put('security-policy', 'AdminSecurityPolicyController@update');
                                         $router->get('retention', 'AdminRetentionController@index');
                                         $router->put('retention', 'AdminRetentionController@update');
+                                    }
+                                );
+                                // System admin operations: health, queues and failed jobs, running a
+                                // scheduled task now, and downloading, verifying and restoring database
+                                // backups. System admins only (AdminGuard, admin.two_fa); destructive
+                                // routes also take `admin.confirmed`.
+                                $router->group(
+                                    ['middleware' => [Fleetbase\Http\Middleware\AdminGuard::class, 'admin.two_fa']],
+                                    function ($router) {
+                                        $router->get('admin/health', 'AdminHealthController@index');
+                                        $router->get('admin/jobs/queues', 'AdminJobController@queues');
+                                        $router->get('admin/jobs/failed', 'AdminJobController@failed');
+                                        $router->post('admin/jobs/failed/retry', 'AdminJobController@retry');
+                                        $router->post('admin/jobs/failed/flush', 'AdminJobController@flush')->middleware('admin.confirmed');
+                                        $router->get('admin/jobs/failed/{uuid}', 'AdminJobController@show');
+                                        $router->delete('admin/jobs/failed/{uuid}', 'AdminJobController@destroy');
+                                        $router->post('schedule-monitor/{id}/run', 'ScheduleMonitorController@run');
+                                        $router->get('database-backups/runs/{id}/download', 'DatabaseBackupController@download');
+                                        $router->post('database-backups/runs/{id}/verify', 'DatabaseBackupController@verify');
+                                        $router->get('database-backups/restores', 'DatabaseRestoreController@index');
+                                        $router->post('database-backups/restores', 'DatabaseRestoreController@store')->middleware('admin.confirmed');
+                                        $router->get('database-backups/restores/{id}', 'DatabaseRestoreController@show');
+                                        $router->post('database-backups/restores/{id}/maintenance-off', 'DatabaseRestoreController@maintenanceOff')->middleware('admin.confirmed');
                                     }
                                 );
                                 $router->group(['prefix' => 'database-backups'], function ($router) {

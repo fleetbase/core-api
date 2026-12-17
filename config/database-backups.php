@@ -78,4 +78,21 @@ return [
      * Where dumps are written before upload.
      */
     'tmp_dir' => env('DB_BACKUP_TMP_DIR', sys_get_temp_dir()),
+
+    /*
+     * Restoring a backup from the console (Admin → Database Backups → Restore). Set
+     * DB_BACKUP_RESTORE_ENABLED=false to take the action away; backups still run.
+     */
+    'restore_enabled' => env('DB_BACKUP_RESTORE_ENABLED', true),
+
+    /*
+     * The client a restore streams the dump into, and the seconds the import may take.
+     */
+    'restore_binary'  => env('DB_BACKUP_RESTORE_BINARY', 'mysql'),
+    'restore_timeout' => (int) env('DB_BACKUP_RESTORE_TIMEOUT', 7200),
+
+    /*
+     * Minutes a download link to a backup file stays valid.
+     */
+    'download_minutes' => (int) env('DB_BACKUP_DOWNLOAD_MINUTES', 15),
 ];

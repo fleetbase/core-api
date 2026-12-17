@@ -489,4 +489,44 @@ namespace {
                 ->and($route['middleware'])->toContain('fleetbase.protected');
         }
     });
+
+    test('route file exposes system admin operations to system admins, with re-confirm on destructive routes', function () {
+        $routes = routes_contract_rows(routes_contract_router());
+
+        $expected = [
+            ['GET', 'int/v1/admin/health', 'AdminHealthController@index', false],
+            ['GET', 'int/v1/admin/jobs/queues', 'AdminJobController@queues', false],
+            ['GET', 'int/v1/admin/jobs/failed', 'AdminJobController@failed', false],
+            ['POST', 'int/v1/admin/jobs/failed/retry', 'AdminJobController@retry', false],
+            ['POST', 'int/v1/admin/jobs/failed/flush', 'AdminJobController@flush', true],
+            ['GET', 'int/v1/admin/jobs/failed/{uuid}', 'AdminJobController@show', false],
+            ['DELETE', 'int/v1/admin/jobs/failed/{uuid}', 'AdminJobController@destroy', false],
+            ['POST', 'int/v1/schedule-monitor/{id}/run', 'ScheduleMonitorController@run', false],
+            ['GET', 'int/v1/database-backups/runs/{id}/download', 'DatabaseBackupController@download', false],
+            ['POST', 'int/v1/database-backups/runs/{id}/verify', 'DatabaseBackupController@verify', false],
+            ['GET', 'int/v1/database-backups/restores', 'DatabaseRestoreController@index', false],
+            ['POST', 'int/v1/database-backups/restores', 'DatabaseRestoreController@store', true],
+            ['GET', 'int/v1/database-backups/restores/{id}', 'DatabaseRestoreController@show', false],
+            ['POST', 'int/v1/database-backups/restores/{id}/maintenance-off', 'DatabaseRestoreController@maintenanceOff', true],
+        ];
+
+        foreach ($expected as [$method, $uri, $action, $confirmed]) {
+            $route = routes_contract_find($routes, $method, $uri);
+
+            expect($route)->not->toBeNull()
+                ->and($route['action'])->toBe('Fleetbase\\Http\\Controllers\\Internal\\v1\\' . $action)
+                ->and($route['middleware'])->toContain('fleetbase.protected', Fleetbase\Http\Middleware\AdminGuard::class, 'admin.two_fa');
+
+            if ($confirmed) {
+                expect($route['middleware'])->toContain('admin.confirmed');
+            } else {
+                expect($route['middleware'])->not->toContain('admin.confirmed');
+            }
+        }
+
+        $file = routes_contract_find($routes, 'GET', 'int/v1/database-backups/runs/{id}/file');
+        expect($file['action'])->toBe('Fleetbase\\Http\\Controllers\\Internal\\v1\\DatabaseBackupController@file')
+            ->and($file['middleware'])->not->toContain('fleetbase.protected')
+            ->and($file['middleware'])->toContain(ThrottleRequests::class);
+    });
 }

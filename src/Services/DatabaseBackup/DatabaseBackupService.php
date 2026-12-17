@@ -70,6 +70,63 @@ class DatabaseBackupService
     }
 
     /**
+     * Back up one connection right before a restore overwrites it.
+     *
+     * Holds the same lock as a normal run, so it never overlaps one, but neither trims old
+     * backups (the run being restored may be one of them) nor mails a failure: the restore
+     * reports it.
+     *
+     * @throws DatabaseBackupException when another backup is already running
+     */
+    public function safetyBackup(string $connection, ?array $settings = null): DatabaseBackup
+    {
+        $settings ??= DatabaseBackupSettings::settings();
+
+        $lock = $this->acquireLock();
+        if ($lock === false) {
+            throw new DatabaseBackupException('Another database backup is already running.');
+        }
+
+        try {
+            return $this->backupConnection($connection, DatabaseBackup::TRIGGER_PRE_RESTORE, $settings);
+        } finally {
+            if (is_object($lock)) {
+                $lock->release();
+            }
+        }
+    }
+
+    /**
+     * The disk a run's file was written to, with the current bucket override applied only
+     * when that is still the configured disk.
+     */
+    public function diskForRun(DatabaseBackup $run, ?array $settings = null): Filesystem
+    {
+        $settings ??= DatabaseBackupSettings::settings();
+
+        if ($run->disk !== $settings['disk']) {
+            $settings = array_merge($settings, ['disk' => $run->disk, 'bucket' => null]);
+        }
+
+        return $this->disk($settings);
+    }
+
+    /**
+     * The Fleetbase version writing the backup, kept with the run so a restore can tell an
+     * administrator how old the schema is.
+     */
+    public function appVersion(): ?string
+    {
+        try {
+            $version = \Fleetbase\Support\UpdateChecker::reportedVersion();
+        } catch (\Throwable $e) {
+            $version = config('fleetbase.version');
+        }
+
+        return is_string($version) && $version !== '' ? mb_substr($version, 0, 40) : null;
+    }
+
+    /**
      * Dump, verify and upload one connection's database, recording the outcome.
      */
     public function backupConnection(string $connection, string $trigger, array $settings): DatabaseBackup
@@ -94,13 +151,16 @@ class DatabaseBackupService
                 throw new DatabaseBackupException(sprintf('The compressed dump is %d bytes, below the %d byte minimum.', $size, $settings['min_size_bytes']));
             }
 
-            $path = $this->objectPath($settings['path'], basename($file));
+            $path     = $this->objectPath($settings['path'], basename($file));
+            $checksum = hash_file('sha256', $file) ?: null;
             $this->upload($this->disk($settings), $file, $path, $size);
 
             $record->fill([
-                'status'     => DatabaseBackup::STATUS_COMPLETED,
-                'path'       => $path,
-                'size_bytes' => $size,
+                'status'      => DatabaseBackup::STATUS_COMPLETED,
+                'path'        => $path,
+                'size_bytes'  => $size,
+                'checksum'    => $checksum,
+                'app_version' => $this->appVersion(),
             ]);
         } catch (\Throwable $e) {
             $record->fill([
