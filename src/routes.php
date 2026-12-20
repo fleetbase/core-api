@@ -625,3 +625,5 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
         );
     }
 );
+
+require __DIR__ . '/Carriers/routes.php';
