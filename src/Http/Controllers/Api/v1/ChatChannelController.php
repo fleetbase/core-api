@@ -18,6 +18,7 @@ use Fleetbase\Models\ChatParticipant;
 use Fleetbase\Models\ChatReceipt;
 use Fleetbase\Models\File;
 use Fleetbase\Models\User;
+use Fleetbase\Support\Auth;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 
@@ -115,6 +116,7 @@ class ChatChannelController extends Controller
         foreach ($results as $chatChannel) {
             $chatChannel->limitFeed(ChatChannel::LIST_FEED_LIMIT);
         }
+        ChatChannel::preloadForResponse($results, $request->hasSession() ? Auth::getUserFromSession($request) : null);
 
         return ChatChannelResource::collection($results);
     }
@@ -154,6 +156,8 @@ class ChatChannelController extends Controller
 
             $chatChannel->limitFeed((int) $request->input('limit', ChatChannel::LIST_FEED_LIMIT), $before);
         }
+
+        ChatChannel::preloadForResponse([$chatChannel], $request->hasSession() ? Auth::getUserFromSession($request) : null);
 
         // response the chat channel resource
         return new ChatChannelResource($chatChannel);

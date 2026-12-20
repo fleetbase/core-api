@@ -52,6 +52,14 @@ class ChatLog extends Model
     protected $appends = ['resolved_content'];
 
     /**
+     * The records found by `preloadSubjects()`, by model class and uuid. Null when each subject
+     * is still to be looked up.
+     *
+     * @var array<string, \Illuminate\Support\Collection>|null
+     */
+    protected ?array $foundSubjects = null;
+
+    /**
      * The attributes that should be cast to native types.
      *
      * @var array
@@ -86,6 +94,55 @@ class ChatLog extends Model
     }
 
     /**
+     * The records the subjects of these logs name, found with one query per type instead of one
+     * per subject. `resolveSubjects()` answers from them.
+     *
+     * @param iterable<ChatLog> $logs
+     */
+    public static function preloadSubjects(iterable $logs): void
+    {
+        $logs   = collect($logs);
+        $wanted = [];
+        foreach ($logs as $log) {
+            foreach ($log->subjectReferences() as [$typeClass, $id]) {
+                $wanted[$typeClass][$id] = $id;
+            }
+        }
+
+        $found = [];
+        foreach ($wanted as $typeClass => $ids) {
+            $found[$typeClass] = app($typeClass)->whereIn('uuid', array_values($ids))->get()->keyBy('uuid');
+        }
+
+        foreach ($logs as $log) {
+            $log->foundSubjects = $found;
+        }
+    }
+
+    /**
+     * The subjects that name a record: its model class and its uuid.
+     *
+     * @return array<int, array{0: string, 1: string}>
+     */
+    protected function subjectReferences(): array
+    {
+        $references = [];
+        foreach (data_get($this, 'subjects') ?? [] as $subject) {
+            if (strpos($subject, ':') === false) {
+                continue;
+            }
+
+            [$type, $id] = explode(':', $subject);
+            $typeClass   = Utils::getMutationType($type);
+            if (Utils::classExists($typeClass)) {
+                $references[] = [$typeClass, $id];
+            }
+        }
+
+        return $references;
+    }
+
+    /**
      * Resolves subjects into their corresponding model instances.
      *
      * This method processes an array of subjects, each formatted as 'type:identifier',
@@ -97,22 +154,11 @@ class ChatLog extends Model
      */
     public function resolveSubjects(): array
     {
-        $subjects         = data_get($this, 'subjects', []);
         $resolvedSubjects = [];
-        foreach ($subjects as $subject) {
-            if (strpos($subject, ':') === false) {
-                continue;
-            }
-
-            $segments      = explode(':', $subject);
-            $type          = $segments[0];
-            $id            = $segments[1];
-            $typeClass     = Utils::getMutationType($type);
-            if (!Utils::classExists($typeClass)) {
-                continue;
-            }
-
-            $modelInstance = app($typeClass)->where('uuid', $id)->first();
+        foreach ($this->subjectReferences() as [$typeClass, $id]) {
+            $modelInstance = $this->foundSubjects === null
+                ? app($typeClass)->where('uuid', $id)->first()
+                : data_get($this->foundSubjects, [$typeClass, $id]);
             if ($modelInstance) {
                 $resolvedSubjects[] = $modelInstance;
             }
