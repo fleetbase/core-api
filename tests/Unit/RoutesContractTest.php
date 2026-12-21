@@ -139,6 +139,9 @@ namespace {
                     $router->post('create-organization', [$authControllerClass, 'createOrganization']);
                     $router->get('session', [$authControllerClass, 'session']);
                     $router->get('organizations', [$authControllerClass, 'getUserOrganizations']);
+                    $router->get('invitations', [$authControllerClass, 'getInvitations']);
+                    $router->post('invitations/find', [$authControllerClass, 'findInvitation']);
+                    $router->delete('invitations/{id}', [$authControllerClass, 'declineInvitation']);
                     $router->get('services', [$authControllerClass, 'services']);
 
                     if (is_callable($registerProtectedFn)) {

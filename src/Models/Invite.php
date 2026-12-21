@@ -8,6 +8,7 @@ use Fleetbase\Traits\HasApiModelBehavior;
 use Fleetbase\Traits\HasMetaAttributes;
 use Fleetbase\Traits\HasPublicId;
 use Fleetbase\Traits\HasUuid;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 
@@ -169,6 +170,32 @@ class Invite extends Model
     }
 
     /**
+     * The invitations to join an organization sent to an email address.
+     */
+    public static function sentToJoin(string $email): Builder
+    {
+        return static::where(['protocol' => 'email', 'reason' => 'join_company'])->whereJsonContains('recipients', $email);
+    }
+
+    /**
+     * The role the invite grants in the organization, when it names one that belongs
+     * to the organization or is global.
+     */
+    public function grantedRole(Company $company): ?Role
+    {
+        $role = $this->getMeta('role_uuid');
+        if (!$role) {
+            return null;
+        }
+
+        return Role::where(function ($query) use ($role) {
+            $query->where('id', $role)->orWhere('name', $role);
+        })->where(function ($query) use ($company) {
+            $query->where('company_uuid', $company->uuid)->orWhereNull('company_uuid');
+        })->first();
+    }
+
+    /**
      * The invite sent to the user to join the company, if any.
      */
     public static function findSentToJoinCompany(User $user, Company $company): ?self
@@ -177,12 +204,10 @@ class Invite extends Model
             return null;
         }
 
-        return static::where([
+        return static::sentToJoin($user->email)->where([
             'company_uuid' => $company->uuid,
             'subject_uuid' => $company->uuid,
-            'protocol'     => 'email',
-            'reason'       => 'join_company',
-        ])->whereJsonContains('recipients', $user->email)->latest()->first();
+        ])->latest()->first();
     }
 
     public static function isAlreadySent(Company $company, string $email, string $reason, string $protocol = 'email'): bool

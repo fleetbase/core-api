@@ -205,6 +205,7 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                             ['prefix' => 'users', 'middleware' => [Fleetbase\Http\Middleware\ThrottleRequests::class]],
                             function ($router) {
                                 $router->post('accept-company-invite', 'UserController@acceptCompanyInvite');
+                                $router->get('company-invite/{uri}', 'UserController@showCompanyInvite');
                             }
                         );
                         $router->group(

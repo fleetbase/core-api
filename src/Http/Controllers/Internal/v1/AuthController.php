@@ -15,21 +15,25 @@ use Fleetbase\Http\Requests\SignUpRequest;
 use Fleetbase\Http\Requests\SwitchOrganizationRequest;
 use Fleetbase\Http\Resources\AuthOrganization;
 use Fleetbase\Http\Resources\Organization;
+use Fleetbase\Http\Resources\OrganizationInvitation;
 use Fleetbase\Mail\UserCredentialsMail;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\CompanyUser;
 use Fleetbase\Models\Invite;
-use Fleetbase\Models\Role;
 use Fleetbase\Models\User;
 use Fleetbase\Models\VerificationCode;
+use Fleetbase\Notifications\UserAcceptedCompanyInvite;
 use Fleetbase\Notifications\UserForgotPassword;
 use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\Auth;
+use Fleetbase\Support\NotificationRegistry;
 use Fleetbase\Support\TwoFactorAuth;
 use Fleetbase\Support\Utils;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Str;
@@ -618,7 +622,7 @@ class AuthController extends Controller
      * never verifies, but the caller is told to ask for a new one. A link that isn't a string
      * finds nothing, as on MySQL a number would match uuids by numeric cast.
      *
-     * @return \Illuminate\Database\Eloquent\Builder
+     * @return Builder
      */
     private function linkedVerificationCodes(Request $request)
     {
@@ -740,6 +744,12 @@ class AuthController extends Controller
                 ->get();
         });
 
+        // The user's own role in each. Read every time: a role can change without the organization changing.
+        $roles = CompanyUser::where('user_uuid', $user->uuid)->with('roles')->get()->mapWithKeys(function ($membership) {
+            return [$membership->company_uuid => $membership->roles->first()?->name];
+        });
+        $companies->each(fn ($company) => $company->setAttribute('member_role', $roles->get($company->uuid)));
+
         /**
          * Generate a full ETag representing:
          * - all org UUIDs
@@ -749,7 +759,7 @@ class AuthController extends Controller
         $etagPayload = $companies->map(function ($company) {
             $ownerTimestamp = $company->owner?->updated_at?->timestamp ?? 0;
 
-            return $company->uuid . ':' . $company->updated_at->timestamp . ':' . $ownerTimestamp;
+            return $company->uuid . ':' . $company->updated_at->timestamp . ':' . $ownerTimestamp . ':' . $company->member_role;
         })->join('|');
 
         // Add count to ETag (if orgs added/removed)
@@ -823,13 +833,23 @@ class AuthController extends Controller
             }
 
             // Make sure user isn't already a member of this organization
-            if ($company->uuid === $user->company_uuid) {
+            if ($company->uuid === $user->company_uuid || CompanyUser::where(['user_uuid' => $user->uuid, 'company_uuid' => $company->uuid])->exists()) {
                 return response()->error('User is already a member of this organization.');
             }
 
             // Join with the role the invite carries; never a default one
-            $company->assignUser($user, $this->inviteRoleId($invite, $company));
+            $company->assignUser($user, $invite->grantedRole($company)?->id);
             Auth::setSession($user);
+
+            // Used up, and the list of the user's organizations has one more
+            Invite::sentToJoin($user->email)->where('subject_uuid', $company->uuid)->delete();
+            static::clearUserOrganizationsCache($user->uuid);
+            try {
+                NotificationRegistry::notify(UserAcceptedCompanyInvite::class, $company, $user);
+            } catch (\Throwable $e) {
+                // The user has joined, whether or not anybody could be told
+                Log::warning('Could not tell the organization that an invitation was accepted: ' . $e->getMessage());
+            }
 
             return response()->json(['status' => 'ok']);
             // @codeCoverageIgnoreStart
@@ -841,21 +861,55 @@ class AuthController extends Controller
     }
 
     /**
-     * The id of the role an invite grants in the organization, when it names one
-     * that belongs to the organization or is global.
+     * The invitations waiting for the signed-in user, newest first.
      */
-    private function inviteRoleId(Invite $invite, Company $company): ?string
+    public function getInvitations(Request $request)
     {
-        $roleId = $invite->getMeta('role_uuid');
-        if (!$roleId) {
-            return null;
+        return OrganizationInvitation::collection($this->waitingInvitations($request->user())->get()->unique('subject_uuid')->values());
+    }
+
+    /**
+     * One of those invitations, by the code in its email.
+     */
+    public function findInvitation(Request $request)
+    {
+        $code   = Str::upper(trim((string) $request->input('code')));
+        $invite = $code === '' ? null : $this->waitingInvitations($request->user())->where('code', $code)->first();
+        if (!$invite) {
+            return response()->error('This code was not found, was used, or was sent to another email address.');
         }
 
-        return Role::where(function ($query) use ($roleId) {
-            $query->where('id', $roleId)->orWhere('name', $roleId);
-        })->where(function ($query) use ($company) {
-            $query->where('company_uuid', $company->uuid)->orWhereNull('company_uuid');
-        })->value('id');
+        return new OrganizationInvitation($invite);
+    }
+
+    /**
+     * Turns an invitation down. The organization can invite the user again.
+     */
+    public function declineInvitation(Request $request, string $id)
+    {
+        $user   = $request->user();
+        $invite = $this->waitingInvitations($user)->where('public_id', $id)->first();
+        if (!$invite) {
+            return response()->error('This invitation is no longer available.', 404);
+        }
+
+        // Each time somebody is invited makes another one.
+        Invite::sentToJoin($user->email)->where('subject_uuid', $invite->subject_uuid)->delete();
+
+        return response()->json(['status' => 'ok']);
+    }
+
+    /**
+     * Invitations sent to the user's own address, to organizations that still exist and
+     * that the user is not in.
+     */
+    private function waitingInvitations(User $user): Builder
+    {
+        return Invite::sentToJoin((string) $user->email)
+            ->whereNotIn('subject_uuid', CompanyUser::where('user_uuid', $user->uuid)->select('company_uuid'))
+            ->whereIn('subject_uuid', Company::select('uuid'))
+            ->with(['subject', 'createdBy'])
+            ->latest();
     }
 
     /**
@@ -891,6 +945,7 @@ class AuthController extends Controller
         }
 
         Auth::setSession($user);
+        static::clearUserOrganizationsCache($user->uuid);
 
         return new Organization($company);
     }
