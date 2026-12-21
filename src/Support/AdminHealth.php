@@ -44,14 +44,30 @@ class AdminHealth
      */
     protected static array $registered = [];
 
-    public static function register(string $key, callable $check): void
+    /**
+     * The extension each registered check belongs to (its package name), by key.
+     *
+     * @var array<string, string>
+     */
+    protected static array $extensions = [];
+
+    /**
+     * Add a check to the report. An extension names itself (`@fleetbase/fleetops-engine`) so System admin's
+     * Extensions hub can show the extension's health from its own checks.
+     */
+    public static function register(string $key, callable $check, ?string $extension = null): void
     {
         static::$registered[$key] = $check;
+        if ($extension) {
+            static::$extensions[$key] = $extension;
+        } else {
+            unset(static::$extensions[$key]);
+        }
     }
 
     public static function forget(string $key): void
     {
-        unset(static::$registered[$key]);
+        unset(static::$registered[$key], static::$extensions[$key]);
     }
 
     /**
@@ -60,6 +76,7 @@ class AdminHealth
     public static function flush(): void
     {
         static::$registered = [];
+        static::$extensions = [];
     }
 
     /**
@@ -92,7 +109,7 @@ class AdminHealth
     {
         $checks = [];
         foreach (static::checks() as $key => $check) {
-            $checks[] = static::run((string) $key, $check);
+            $checks[] = static::run((string) $key, $check, static::$extensions[$key] ?? null);
         }
 
         return [
@@ -105,7 +122,7 @@ class AdminHealth
     /**
      * Run one check, normalizing its result and turning an exception into `unknown`.
      */
-    public static function run(string $key, callable $check): array
+    public static function run(string $key, callable $check, ?string $extension = null): array
     {
         try {
             $result = $check();
@@ -117,13 +134,14 @@ class AdminHealth
         $status = in_array($result['status'] ?? null, array_keys(static::RANK), true) ? $result['status'] : static::UNKNOWN;
 
         return array_filter([
-            'key'     => $key,
-            'title'   => (string) ($result['title'] ?? Str::headline($key)),
-            'status'  => $status,
-            'summary' => (string) ($result['summary'] ?? ''),
-            'detail'  => $result['detail'] ?? null,
-            'metric'  => $result['metric'] ?? null,
-            'action'  => $result['action'] ?? null,
+            'key'       => $key,
+            'title'     => (string) ($result['title'] ?? Str::headline($key)),
+            'status'    => $status,
+            'summary'   => (string) ($result['summary'] ?? ''),
+            'detail'    => $result['detail'] ?? null,
+            'metric'    => $result['metric'] ?? null,
+            'action'    => $result['action'] ?? null,
+            'extension' => $extension,
         ], fn ($value, $field) => $value !== null || in_array($field, ['key', 'title', 'status', 'summary'], true), ARRAY_FILTER_USE_BOTH);
     }
 

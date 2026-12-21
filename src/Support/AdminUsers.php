@@ -3,6 +3,7 @@
 namespace Fleetbase\Support;
 
 use Fleetbase\Models\AdminAuditLog;
+use Fleetbase\Models\Company;
 use Fleetbase\Models\CompanyUser;
 use Fleetbase\Models\Setting;
 use Fleetbase\Models\User;
@@ -24,6 +25,14 @@ class AdminUsers
 {
     public const VIEWS = ['all', 'admins', 'unverified', 'not_activated', 'suspended', 'customers'];
 
+    /**
+     * A user's role across the instance: a system admin, an organization's owner, its staff, a driver or a customer
+     * (a contact has its own). Organizations' own roles are per organization, so they are not filtered on here.
+     */
+    public const ROLES = ['admin', 'owner', 'staff', 'driver', 'customer', 'contact'];
+
+    public const TWO_FACTOR = ['on', 'off'];
+
     public const SUSPENDED = 'suspended';
 
     /** Activity log events (log `auth`) that are sign-ins. */
@@ -38,7 +47,7 @@ class AdminUsers
     /** Set by a one-time password reset: the console asks for a new password at sign-in. */
     public const META_PASSWORD_CHANGE_REQUIRED = 'password_change_required';
 
-    public static function query(string $view = 'all', ?string $search = null, ?string $company = null): Builder
+    public static function query(string $view = 'all', ?string $search = null, ?string $company = null, ?string $role = null, ?string $twoFactor = null): Builder
     {
         $query = User::query();
         static::applyView($query, in_array($view, static::VIEWS, true) ? $view : 'all');
@@ -63,7 +72,51 @@ class AdminUsers
             });
         }
 
+        if (in_array($role, static::ROLES, true)) {
+            static::applyRole($query, $role);
+        }
+
+        if (in_array($twoFactor, static::TWO_FACTOR, true)) {
+            $enabled = static::twoFaEnabledUuids();
+            $twoFactor === 'on' ? $query->whereIn('users.uuid', $enabled) : $query->whereNotIn('users.uuid', $enabled);
+        }
+
         return $query;
+    }
+
+    /**
+     * Narrow to one role, as `roleOf` names it: admin wins, then the user's type, then owning an organization.
+     */
+    public static function applyRole(Builder $query, string $role): Builder
+    {
+        $owners = fn ($query) => $query->select('owner_uuid')->from('companies')->whereNotNull('owner_uuid')->whereNull('deleted_at');
+
+        return match ($role) {
+            'admin'    => $query->where('users.type', 'admin'),
+            'driver'   => $query->where('users.type', 'driver'),
+            'customer' => $query->where('users.type', 'customer'),
+            'contact'  => $query->where('users.type', 'contact'),
+            'owner'    => $query->where(fn ($query) => $query->whereNull('users.type')->orWhere('users.type', 'user'))->whereIn('users.uuid', $owners),
+            default    => $query->where(fn ($query) => $query->whereNull('users.type')->orWhere('users.type', 'user'))->whereNotIn('users.uuid', $owners),
+        };
+    }
+
+    /**
+     * `admin`, `driver`, `customer` or `contact` by type; otherwise `owner` for someone who owns an organization, else `staff`.
+     *
+     * @param array<string, bool>|null $owners preloaded owner uuids (as keys)
+     */
+    public static function roleOf(User $user, ?array $owners = null): string
+    {
+        if ($user->isAdmin()) {
+            return 'admin';
+        }
+        if (in_array($user->type, ['driver', 'customer', 'contact'], true)) {
+            return $user->type;
+        }
+        $owners ??= static::ownerUuids([$user->uuid]);
+
+        return isset($owners[$user->uuid]) ? 'owner' : 'staff';
     }
 
     public static function applyView(Builder $query, string $view): Builder
@@ -125,8 +178,9 @@ class AdminUsers
         $uuids    = $users->pluck('uuid')->all();
         $twoFa    = static::twoFaSettings($uuids);
         $orgCount = static::organizationCounts($uuids);
+        $owners   = static::ownerUuids($uuids);
 
-        return $users->map(fn (User $user) => static::present($user, $twoFa, $orgCount))->values()->all();
+        return $users->map(fn (User $user) => static::present($user, $twoFa, $orgCount, $owners))->values()->all();
     }
 
     /**
@@ -135,7 +189,7 @@ class AdminUsers
      * @param array<string, array>|null $twoFa    preloaded `user.<uuid>.2fa` values by uuid
      * @param array<string, int>|null   $orgCount preloaded membership counts by uuid
      */
-    public static function present(User $user, ?array $twoFa = null, ?array $orgCount = null): array
+    public static function present(User $user, ?array $twoFa = null, ?array $orgCount = null, ?array $owners = null): array
     {
         $twoFa ??= static::twoFaSettings([$user->uuid]);
         $orgCount ??= static::organizationCounts([$user->uuid]);
@@ -155,6 +209,7 @@ class AdminUsers
             'type'                 => $user->type,
             'status'               => static::statusOf($user),
             'is_admin'             => $user->isAdmin(),
+            'role'                 => static::roleOf($user, $owners),
             'email_verified_at'    => AdminOrganizations::iso($user->email_verified_at),
             'phone_verified_at'    => AdminOrganizations::iso($user->phone_verified_at),
             'two_fa_enabled'       => $enabled,
@@ -495,6 +550,35 @@ class AdminUsers
     protected static function auditTitle(string $action): string
     {
         return ucfirst(str_replace(['.', '_'], ' ', $action));
+    }
+
+    /**
+     * The users who have 2FA turned on (`user.<uuid>.2fa` with `enabled`).
+     *
+     * @return array<int, string>
+     */
+    protected static function twoFaEnabledUuids(): array
+    {
+        $rows = static::safe(fn () => Setting::where('key', 'like', 'user.%.2fa')->get(['key', 'value'])) ?? collect();
+
+        return $rows->filter(fn ($row) => is_array($row->value) && filter_var($row->value['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN))
+            ->map(fn ($row) => substr($row->key, 5, -4))
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Which of these users own an organization that is not deleted, as uuid => true.
+     *
+     * @param array<int, string> $uuids
+     *
+     * @return array<string, bool>
+     */
+    protected static function ownerUuids(array $uuids): array
+    {
+        $owners = static::safe(fn () => Company::whereIn('owner_uuid', $uuids)->distinct()->pluck('owner_uuid')->all()) ?? [];
+
+        return array_fill_keys($owners, true);
     }
 
     /**

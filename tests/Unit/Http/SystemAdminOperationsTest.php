@@ -624,7 +624,7 @@ namespace {
         ]);
         QueueHeartbeat::beat('redis', 'default');
         Cache::put(Fleetbase\Support\UpdateChecker::CACHE_KEY, ['checked' => true, 'current' => '1.6.0', 'latest' => '1.6.0', 'update_available' => false, 'security' => false, 'unsupported' => false]);
-        AdminHealth::register('fleetops_tracking', fn () => ['title' => 'Driver tracking', 'status' => 'ok', 'summary' => 'Positions are arriving.']);
+        AdminHealth::register('fleetops_tracking', fn () => ['title' => 'Driver tracking', 'status' => 'ok', 'summary' => 'Positions are arriving.'], '@fleetbase/fleetops-engine');
         AdminHealth::register('broken', fn () => throw new RuntimeException('tracker down'));
 
         $payload = (new AdminHealthController())->index(admin_ops_request('GET', [], Request::class))->getData(true);
@@ -651,6 +651,17 @@ namespace {
             ->and($checks['broken']['detail'])->toBe('tracker down')
             ->and($checks['realtime']['detail'])->toContain('not configured')
             ->and($checks['fleetops_tracking']['title'])->toBe('Driver tracking')
+            ->and($checks['fleetops_tracking']['extension'])->toBe('@fleetbase/fleetops-engine')
+            ->and($checks['broken'])->not->toHaveKey('extension')
+            ->and($checks['database'])->not->toHaveKey('extension');
+
+        // Registering again without an extension forgets it; forget drops both.
+        AdminHealth::register('fleetops_tracking', fn () => ['status' => 'ok']);
+        expect(AdminHealth::report()['checks'][10])->not->toHaveKey('extension');
+        AdminHealth::register('fleetops_tracking', fn () => ['status' => 'ok'], '@fleetbase/fleetops-engine');
+        AdminHealth::forget('fleetops_tracking');
+        AdminHealth::register('fleetops_tracking', fn () => ['status' => 'ok']);
+        expect(array_column(AdminHealth::report()['checks'], null, 'key')['fleetops_tracking'])->not->toHaveKey('extension')
             ->and(glob(admin_ops_root() . '/local/.fleetbase-health/*'))->toBe([]);
     });
 
