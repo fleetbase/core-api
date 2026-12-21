@@ -25,7 +25,7 @@
         "fleetbase/countries": "^0.9.1",
         "fleetbase/laravel-mysql-spatial": "^2.0",
         "fleetbase/twilio": "^6.0",
-        "giggsey/libphonenumber-for-php": "^8.13",
+        "giggsey/libphonenumber-for-php": "^9.0.46",
         "google/apiclient": "^2.18",
         "guzzlehttp/guzzle": "^7.4",
         "illuminate/broadcasting": "^12.69|^13.0",

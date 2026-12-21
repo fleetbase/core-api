@@ -123,13 +123,11 @@ final class PhoneValidator
     }
 
     /**
-     * The libphonenumber type as its constant name (MOBILE, PREMIUM_RATE, ...).
+     * The libphonenumber type by its name (MOBILE, PREMIUM_RATE, ...).
      */
-    public static function typeName(int $type): string
+    public static function typeName(PhoneNumberType $type): string
     {
-        $name = array_search($type, (new \ReflectionClass(PhoneNumberType::class))->getConstants(), true);
-
-        return is_string($name) ? $name : 'UNKNOWN';
+        return $type->name;
     }
 
     private static function refuse(array $result, string $reason): array
