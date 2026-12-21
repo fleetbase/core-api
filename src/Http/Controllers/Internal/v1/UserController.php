@@ -18,6 +18,7 @@ use Fleetbase\Http\Requests\Internal\ResendUserInvite;
 use Fleetbase\Http\Requests\Internal\UpdatePasswordRequest;
 use Fleetbase\Http\Requests\Internal\ValidatePasswordRequest;
 use Fleetbase\Http\Requests\UpdateUserRequest;
+use Fleetbase\Http\Resources\OrganizationInvitation;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\CompanyUser;
 use Fleetbase\Models\Invite;
@@ -1221,6 +1222,20 @@ class UserController extends FleetbaseController
             'token'          => $token->plainTextToken,
             'needs_password' => $needsPassword,
         ]);
+    }
+
+    /**
+     * What the page an invitation email opens says: who invited the reader, and to what.
+     * The address does not contain the code, which is still needed to accept.
+     */
+    public function showCompanyInvite(string $uri)
+    {
+        $invite = Invite::where(['uri' => $uri, 'reason' => 'join_company'])->with(['subject', 'createdBy'])->first();
+        if (!$invite?->subject) {
+            return response()->error('This invitation has ended.', 404, ['code' => 'invitation_not_found']);
+        }
+
+        return response()->json(Arr::only((new OrganizationInvitation($invite))->resolve(), ['organization', 'role', 'invited_by']));
     }
 
     protected function findCompanyInvite(string $code): ?Invite

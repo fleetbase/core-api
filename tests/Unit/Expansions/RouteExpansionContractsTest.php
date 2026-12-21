@@ -82,6 +82,18 @@ class RouteExpansionAuthController
     {
     }
 
+    public function getInvitations(): void
+    {
+    }
+
+    public function findInvitation(): void
+    {
+    }
+
+    public function declineInvitation(): void
+    {
+    }
+
     public function services(): void
     {
     }

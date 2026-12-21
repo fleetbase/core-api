@@ -51,6 +51,8 @@ class AuthOrganization extends FleetbaseResource
                 'name'  => $this->owner->name,
                 'email' => $this->owner->email,
             ] : null,
+            // The name of the user's own role here, when it was loaded
+            'role'                 => $this->member_role,
             'slug'                 => $this->slug,
             'status'               => $this->status,
             'billing_status'       => $this->getBillingStatus(),
