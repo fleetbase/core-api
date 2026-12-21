@@ -11,17 +11,17 @@ use Illuminate\Support\Carbon;
 final class Booking
 {
     /**
-     * @param string               $reference      the carrier's own id of the booking: what it is cancelled and tracked by
-     * @param ?string              $trackingNumber of the whole shipment; parcels may have their own on their labels
-     * @param ?string              $trackingUrl    a page the customer can follow it on
-     * @param Label[]              $labels         one per parcel for a parcel carrier; none for a courier
-     * @param ?int                 $amount         what it really cost, in minor units, when that differs from the rate
-     * @param ?Carbon              $arrivesAt      when the carrier says it is there
-     * @param string               $status         of {@see TrackingStatus}
-     * @param ?array{name?: ?string, phone?: ?string, vehicle?: ?string, plate?: ?string, photo_url?: ?string} $driver a courier's driver, once there is one
-     * @param array<string, mixed> $meta           whatever the driver needs later. It stays on the server.
-     * @param array<string, string> $parcels       a tracking number per parcel, by the parcel's `reference` (`['CTN-1' => '…']`), for a carrier whose label is one file for all of them
-     * @param ?ShipmentRequest     $request        not for a driver to give: Fleetbase fills it when it hands a booking to `schedulePickup()` and `cancelPickup()`
+     * @param string                                                                                           $reference      the carrier's own id of the booking: what it is cancelled and tracked by
+     * @param ?string                                                                                          $trackingNumber of the whole shipment; parcels may have their own on their labels
+     * @param ?string                                                                                          $trackingUrl    a page the customer can follow it on
+     * @param Label[]                                                                                          $labels         one per parcel for a parcel carrier; none for a courier
+     * @param ?int                                                                                             $amount         what it really cost, in minor units, when that differs from the rate
+     * @param ?Carbon                                                                                          $arrivesAt      when the carrier says it is there
+     * @param string                                                                                           $status         of {@see TrackingStatus}
+     * @param ?array{name?: ?string, phone?: ?string, vehicle?: ?string, plate?: ?string, photo_url?: ?string} $driver         a courier's driver, once there is one
+     * @param array<string, mixed>                                                                             $meta           whatever the driver needs later. It stays on the server.
+     * @param array<string, string>                                                                            $parcels        a tracking number per parcel, by the parcel's `reference` (`['CTN-1' => '…']`), for a carrier whose label is one file for all of them
+     * @param ?ShipmentRequest                                                                                 $request        not for a driver to give: Fleetbase fills it when it hands a booking to `schedulePickup()` and `cancelPickup()`
      */
     public function __construct(
         public readonly string $reference,

@@ -31,9 +31,9 @@ class ParsePhone
     /**
      * Parse and format a phone number from an Eloquent model.
      *
-     * @param Model $model   the Eloquent model to extract phone number data from
-     * @param array $options additional options for parsing and formatting
-     * @param int   $format  The phone number format. Defaults to E164.
+     * @param Model             $model   the Eloquent model to extract phone number data from
+     * @param array             $options additional options for parsing and formatting
+     * @param PhoneNumberFormat $format  The phone number format. Defaults to E164.
      *
      * @return string|null formatted phone number or null
      */
@@ -150,9 +150,9 @@ class ParsePhone
     /**
      * Parse and format a phone number from a Company model.
      *
-     * @param Company $company the Company model to extract phone number data from
-     * @param array   $options additional options for parsing and formatting
-     * @param int     $format  The phone number format. Defaults to E164.
+     * @param Company           $company the Company model to extract phone number data from
+     * @param array             $options additional options for parsing and formatting
+     * @param PhoneNumberFormat $format  The phone number format. Defaults to E164.
      *
      * @return string|null formatted phone number or null
      */
@@ -164,9 +164,9 @@ class ParsePhone
     /**
      * Parse and format a phone number from a User model.
      *
-     * @param User  $user    the User model to extract phone number data from
-     * @param array $options additional options for parsing and formatting
-     * @param int   $format  The phone number format. Defaults to E164.
+     * @param User              $user    the User model to extract phone number data from
+     * @param array             $options additional options for parsing and formatting
+     * @param PhoneNumberFormat $format  The phone number format. Defaults to E164.
      *
      * @return string|null formatted phone number or null
      */

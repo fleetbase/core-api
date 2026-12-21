@@ -16,22 +16,22 @@ final class CarrierProfile
     public const COURIER = 'courier';
 
     /**
-     * @param string                                  $key          lower case, its own for good: `acme-post`. Accounts and shipments keep it.
-     * @param string                                  $name         as people know the carrier
-     * @param string                                  $kind         `parcel` or `courier`
-     * @param string[]                                $capabilities of {@see Capability}
-     * @param Field[]                                 $fields       the connection form
-     * @param array<int, array{code: string, name: string}> $services what the carrier sells, for an account's default service and for return labels; a courier lists its vehicles
-     * @param string[]                                $countries    ISO 3166-1 alpha-2 codes it collects in; empty: anywhere
-     * @param string[]                                $requires     of {@see Requirement}
-     * @param string[]                                $labelFormats `pdf`, `zpl`, `png`: the first is the default
-     * @param array<int, string|array{code: string, name?: string}> $labelSizes as the carrier names them (`4x6`, `A4`), or with a name to show (`['code' => 'ECOM26_84_001', 'name' => '100 × 150 mm']`): the first is the default
-     * @param bool                                    $hasSandbox   the carrier has a test system, so an account can be in test mode
-     * @param ?string                                 $logo         an address or a data URI of a square image
-     * @param ?string                                 $description  one plain sentence
-     * @param ?string                                 $help         where the keys are found, shown under the form
-     * @param ?string                                 $helpUrl      the carrier's own page about its keys
-     * @param int                                     $timeout      seconds Fleetbase lets one call take before it gives up on this carrier
+     * @param string                                                $key          lower case, its own for good: `acme-post`. Accounts and shipments keep it.
+     * @param string                                                $name         as people know the carrier
+     * @param string                                                $kind         `parcel` or `courier`
+     * @param string[]                                              $capabilities of {@see Capability}
+     * @param Field[]                                               $fields       the connection form
+     * @param array<int, array{code: string, name: string}>         $services     what the carrier sells, for an account's default service and for return labels; a courier lists its vehicles
+     * @param string[]                                              $countries    ISO 3166-1 alpha-2 codes it collects in; empty: anywhere
+     * @param string[]                                              $requires     of {@see Requirement}
+     * @param string[]                                              $labelFormats `pdf`, `zpl`, `png`: the first is the default
+     * @param array<int, string|array{code: string, name?: string}> $labelSizes   as the carrier names them (`4x6`, `A4`), or with a name to show (`['code' => 'ECOM26_84_001', 'name' => '100 × 150 mm']`): the first is the default
+     * @param bool                                                  $hasSandbox   the carrier has a test system, so an account can be in test mode
+     * @param ?string                                               $logo         an address or a data URI of a square image
+     * @param ?string                                               $description  one plain sentence
+     * @param ?string                                               $help         where the keys are found, shown under the form
+     * @param ?string                                               $helpUrl      the carrier's own page about its keys
+     * @param int                                                   $timeout      seconds Fleetbase lets one call take before it gives up on this carrier
      */
     public function __construct(
         public readonly string $key,

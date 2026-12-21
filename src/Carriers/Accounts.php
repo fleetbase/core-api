@@ -157,7 +157,7 @@ class Accounts
 
     /**
      * @param array{carrier?: string, name?: ?string, values?: array, credentials_source?: ?string, is_sandbox?: bool, is_enabled?: bool, options?: array, modules?: array<string, array>} $data
-     *                                                                                                                                                                                         `values`: the connection form by field key. An empty secret keeps the one there is. `modules`: what a module keeps about the account, merged into what is there.
+     *                                                                                                                                                                                           `values`: the connection form by field key. An empty secret keeps the one there is. `modules`: what a module keeps about the account, merged into what is there.
      */
     public static function save(array $data, ?string $id = null): CarrierAccount
     {
