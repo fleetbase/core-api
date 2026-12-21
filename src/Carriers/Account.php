@@ -10,11 +10,11 @@ namespace Fleetbase\Carriers;
 final class Account
 {
     /**
-     * @param string                $id          the account's public id; it is part of its webhook address
-     * @param array<string, mixed>  $credentials every field of the profile's form, by key
-     * @param array<string, mixed>  $options     `default_service`, `label_format`, `label_size`
-     * @param ?string               $webhookUrl  where this account's carrier may call Fleetbase
-     * @param int                   $timeout     seconds a call may take; a driver passes it to its client
+     * @param string               $id          the account's public id; it is part of its webhook address
+     * @param array<string, mixed> $credentials every field of the profile's form, by key
+     * @param array<string, mixed> $options     `default_service`, `label_format`, `label_size`
+     * @param ?string              $webhookUrl  where this account's carrier may call Fleetbase
+     * @param int                  $timeout     seconds a call may take; a driver passes it to its client
      */
     public function __construct(
         public readonly string $id,

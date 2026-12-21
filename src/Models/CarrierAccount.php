@@ -86,8 +86,8 @@ class CarrierAccount extends Model
     /** Merges into what a module keeps; a null value takes the key away. */
     public function configure(string $module, array $settings): static
     {
-        $all          = (array) $this->modules;
-        $all[$module] = array_filter(array_merge($this->settings($module), $settings), fn ($value) => $value !== null);
+        $all           = (array) $this->modules;
+        $all[$module]  = array_filter(array_merge($this->settings($module), $settings), fn ($value) => $value !== null);
         $this->modules = $all;
 
         return $this;
