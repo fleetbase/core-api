@@ -26,6 +26,7 @@ use Fleetbase\Notifications\UserAcceptedCompanyInvite;
 use Fleetbase\Notifications\UserForgotPassword;
 use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\Auth;
+use Fleetbase\Support\ConsoleSession;
 use Fleetbase\Support\NotificationRegistry;
 use Fleetbase\Support\TwoFactorAuth;
 use Fleetbase\Support\Utils;
@@ -191,13 +192,22 @@ class AuthController extends Controller
     }
 
     /**
-     * Logs out the currently authenticated user.
+     * Logs out the currently authenticated user: the token the request was made with stops
+     * working. The user's other tokens (other devices, the mobile apps) are left alone, and a
+     * request without a token, or with one that is not known, is answered the same way.
      *
      * @return \Illuminate\Http\Response
      */
     public function logout(Request $request)
     {
-        $token = $request->bearerToken();
+        $token       = $request->bearerToken();
+        $accessToken = $token ? PersonalAccessToken::findToken($token) : null;
+
+        // The token goes before the caches, so a request in between cannot fill them again.
+        if ($accessToken) {
+            ConsoleSession::end($accessToken, $request);
+            Cache::forget("auth_bootstrap_{$accessToken->tokenable_id}_{$token}");
+        }
         Cache::forget("session_validation_{$token}");
 
         Auth::logout();
