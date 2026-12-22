@@ -18,8 +18,16 @@
 
 @if($content)
 {!! $content !!}
+@elseif($type === 'email_verification')
+{{-- The first email a new account gets, so it is also the welcome. --}}
+Welcome to {{ $appName }}. Type this code to confirm your email. It works for one hour.
+<br />
+<br />
+<span style="display: inline-block; font-size: 28px; font-weight: 700; letter-spacing: 0.12em;">{{ $code }}</span>
+<br />
+<br />
 @else
-Welcome to {{ $appName }}, use the code below to verify your email address and complete registration to {{ $appName }}.
+Use the code below to confirm it is you.
 <br />
 <br />
 Your verification code: <code>{{ $code }}</code>
@@ -28,8 +36,10 @@ Your verification code: <code>{{ $code }}</code>
 
 @if($type === 'email_verification')
 @component('mail::button', ['url' => \Fleetbase\Support\Utils::consoleUrl('onboard', ['step' => 'verify-email', 'session' => base64_encode($user->uuid), 'code' => $code ])])
-Verify Email
+Confirm my email
 @endcomponent
+
+<span style="color: #6b7280; font-size: 13px;">Not you? Ignore this email and nothing happens.</span>
 @endif
 
 </x-mail-layout>
