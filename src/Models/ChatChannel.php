@@ -13,6 +13,7 @@ use Fleetbase\Traits\HasUuid;
 use Fleetbase\Traits\Searchable;
 use Fleetbase\Traits\SendsWebhooks;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -108,6 +109,20 @@ class ChatChannel extends Model
     protected bool $feedTruncated = false;
 
     /**
+     * The feed's records when `preloadForResponse()` has already read them.
+     *
+     * @var array<string, Collection>|null
+     */
+    protected ?array $preloadedFeed = null;
+
+    /**
+     * Unread messages by user uuid, when `preloadForResponse()` has already counted them.
+     *
+     * @var array<string, int>
+     */
+    protected array $preloadedUnreadCounts = [];
+
+    /**
      * @var SlugOptions
      */
     public function getSlugOptions(): SlugOptions
@@ -179,6 +194,10 @@ class ChatChannel extends Model
      */
     public function getLastMessageAttribute(): ?ChatMessage
     {
+        if ($this->relationLoaded('lastMessage')) {
+            return $this->getRelation('lastMessage');
+        }
+
         return $this->lastMessage()->first();
     }
 
@@ -265,6 +284,10 @@ class ChatChannel extends Model
      */
     public function getUnreadMessageCountForUser(User $user): int
     {
+        if (array_key_exists($user->uuid, $this->preloadedUnreadCounts)) {
+            return $this->preloadedUnreadCounts[$user->uuid];
+        }
+
         $chatParticipant = ChatParticipant::where(['user_uuid' => $user->uuid, 'chat_channel_uuid' => $this->uuid])->first();
         if ($chatParticipant) {
             return $this->messages()->where('sender_uuid', '!=', $chatParticipant->uuid)->whereDoesntHave('receipts', function ($query) use ($chatParticipant) {
@@ -273,6 +296,161 @@ class ChatChannel extends Model
         }
 
         return 0;
+    }
+
+    /**
+     * The unread messages a user has in each of these channels, counted together.
+     *
+     * The same messages `getUnreadMessageCountForUser()` counts one channel at a time: not sent
+     * by the user, and without a receipt of theirs. A channel they do not take part in counts 0.
+     *
+     * @param iterable<string> $channelUuids
+     *
+     * @return array<string, int> the count by channel uuid
+     */
+    public static function unreadCountsForUser(User $user, iterable $channelUuids): array
+    {
+        $counts       = collect($channelUuids)->mapWithKeys(fn ($uuid) => [$uuid => 0])->all();
+        $participants = static::participantUuidsForUser($user, array_keys($counts));
+        if (!$participants) {
+            return $counts;
+        }
+
+        $unread = ChatMessage::query()
+            ->toBase()
+            ->join('chat_participants as reader', 'reader.chat_channel_uuid', '=', 'chat_messages.chat_channel_uuid')
+            ->whereIn('reader.uuid', array_values($participants))
+            ->whereColumn('chat_messages.sender_uuid', '!=', 'reader.uuid')
+            ->whereNotExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('chat_receipts')
+                    ->whereColumn('chat_receipts.chat_message_uuid', 'chat_messages.uuid')
+                    ->whereColumn('chat_receipts.participant_uuid', 'reader.uuid')
+                    ->whereNull('chat_receipts.deleted_at');
+            })
+            ->groupBy('chat_messages.chat_channel_uuid')
+            ->selectRaw('chat_messages.chat_channel_uuid as channel_uuid, count(*) as unread')
+            ->pluck('unread', 'channel_uuid');
+
+        foreach ($unread as $channelUuid => $count) {
+            $counts[$channelUuid] = (int) $count;
+        }
+
+        return $counts;
+    }
+
+    /**
+     * Who the user is in each of these channels.
+     *
+     * @param array<int, string> $channelUuids
+     *
+     * @return array<string, string> the participant uuid by channel uuid
+     */
+    public static function participantUuidsForUser(User $user, array $channelUuids): array
+    {
+        // One participant a channel, as the count for a single channel takes.
+        return ChatParticipant::query()
+            ->toBase()
+            ->where('user_uuid', $user->uuid)
+            ->whereIn('chat_channel_uuid', $channelUuids)
+            ->get(['uuid', 'chat_channel_uuid'])
+            ->unique('chat_channel_uuid')
+            ->pluck('uuid', 'chat_channel_uuid')
+            ->all();
+    }
+
+    /**
+     * Read everything the channel resource shows for these channels at once: participants, feed,
+     * last message, unread count. Without it each channel, message, receipt and log reads its
+     * own, so a list of thirty chats took some nine hundred queries. The response is the same.
+     *
+     * A channel whose feed was cut with `limitFeed()` finds its own window, and the rest is shared.
+     *
+     * @param iterable<ChatChannel> $channels
+     * @param User|null             $reader   count what this user has not read
+     */
+    public static function preloadForResponse(iterable $channels, ?User $reader = null): void
+    {
+        $channels = (new static())->newCollection(collect($channels)->all());
+        if ($channels->isEmpty()) {
+            return;
+        }
+
+        $channels->load('participants');
+        $whole = $channels->filter(fn (ChatChannel $channel) => $channel->feedLimit === null && $channel->feedBefore === null);
+        $feeds = [];
+        foreach (['messages', 'attachments', 'logs'] as $relation) {
+            $feeds[$relation] = $whole->isEmpty() ? collect() : (new static())->{$relation}()->getRelated()->newQuery()
+                ->setEagerLoads([])
+                ->whereIn('chat_channel_uuid', $whole->pluck('uuid')->all())
+                ->when($relation === 'attachments', fn ($query) => $query->whereNull('chat_message_uuid'))
+                ->get()
+                ->groupBy('chat_channel_uuid');
+        }
+
+        $messages    = new EloquentCollection();
+        $attachments = new EloquentCollection();
+        $logs        = new EloquentCollection();
+        foreach ($channels as $channel) {
+            $records = $channel->feedLimit === null && $channel->feedBefore === null
+                ? array_map(fn ($feed) => $feed->get($channel->uuid, collect()), $feeds)
+                : $channel->feedRecords(false);
+
+            $channel->preloadedFeed = $records;
+            $channel->setRelation('lastMessage', $channel->lastMessageIn($records['messages']));
+
+            $messages    = $messages->concat($records['messages']);
+            $attachments = $attachments->concat($records['attachments']);
+            $logs        = $logs->concat($records['logs']);
+            if ($channel->last_message && !$records['messages']->contains($channel->last_message)) {
+                $messages->push($channel->last_message);
+            }
+        }
+
+        $messages->load(['sender', 'attachments.file', 'receipts.participant']);
+        $attachments->load('file');
+        $logs->load('initiator');
+        ChatLog::preloadSubjects($logs);
+
+        // Each of these names its channel in public responses: it is the one it was read from.
+        $byUuid       = $channels->keyBy('uuid')->map->withoutRelations();
+        $participants = $channels->flatMap->participants->concat($messages->pluck('sender')->filter());
+        $participants->concat($messages)->concat($attachments)->concat($messages->flatMap->attachments)->concat($logs)
+            ->each(function ($record) use ($byUuid) {
+                if ($channel = $byUuid->get($record->chat_channel_uuid)) {
+                    $record->setRelation('chatChannel', $channel);
+                }
+            });
+        foreach ($messages as $message) {
+            $bare = $message->withoutRelations();
+            $message->attachments->concat($message->receipts)->each(
+                fn ($record) => $record->setRelation($record instanceof ChatAttachment ? 'message' : 'chatMessage', $bare)
+            );
+        }
+
+        $users = $participants->concat($messages->flatMap->receipts->pluck('participant'))->pluck('user')->filter();
+        (new User())->newCollection($users->all())->loadMissing('avatar');
+
+        if ($reader) {
+            $counts = static::unreadCountsForUser($reader, $channels->pluck('uuid'));
+            foreach ($channels as $channel) {
+                $channel->preloadedUnreadCounts[$reader->uuid] = $counts[$channel->uuid];
+            }
+        }
+    }
+
+    /**
+     * The channel's last message, given the messages in its feed. The feed holds every entry
+     * newer than its oldest, so its last message is the channel's; a feed that ends earlier, or
+     * was cut before any message, does not say.
+     */
+    protected function lastMessageIn(Collection $messages): ?ChatMessage
+    {
+        if ($this->feedBefore === null && ($messages->isNotEmpty() || !$this->feedTruncated)) {
+            return $messages->reduce(fn ($last, $message) => !$last || $message->created_at > $last->created_at ? $message : $last);
+        }
+
+        return $this->lastMessage()->first();
     }
 
     /**
@@ -347,6 +525,8 @@ class ChatChannel extends Model
     {
         $this->feedLimit  = $limit === null ? null : max(1, min($limit, self::MAX_FEED_LIMIT));
         $this->feedBefore = $before;
+        // What was read for the window before this one.
+        $this->preloadedFeed = null;
 
         return $this;
     }
@@ -369,10 +549,16 @@ class ChatChannel extends Model
      * limit). That is what lets a client ask for "older than the oldest entry I have" without
      * losing the ones that shared its timestamp.
      *
+     * @param bool $withRelations false leaves the records' own relations to be loaded later
+     *
      * @return array<string, Collection>
      */
-    protected function feedRecords(): array
+    protected function feedRecords(bool $withRelations = true): array
     {
+        if ($this->preloadedFeed !== null) {
+            return $this->preloadedFeed;
+        }
+
         $relations           = ['messages', 'attachments', 'logs'];
         $before              = $this->feedBefore;
         $this->feedTruncated = false;
@@ -400,7 +586,7 @@ class ChatChannel extends Model
 
         $records = [];
         foreach ($relations as $relation) {
-            $query              = $window($relation);
+            $query              = $withRelations ? $window($relation) : $window($relation)->setEagerLoads([]);
             $records[$relation] = ($since ? $query->where('created_at', '>=', $since) : $query)->get();
         }
 

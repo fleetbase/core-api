@@ -391,6 +391,9 @@ function auth_controller_login_bootstrap_database(): Capsule
         $table->string('protocol')->nullable();
         $table->string('reason')->nullable();
         $table->json('recipients')->nullable();
+        $table->string('public_id')->nullable();
+        $table->string('uri')->nullable();
+        $table->string('code')->nullable();
         $table->timestamp('expires_at')->nullable();
         $table->timestamp('deleted_at')->nullable();
         $table->timestamps();
@@ -1387,4 +1390,108 @@ test('join organization grants the invite role and never a default one', functio
         ->and($db->table('model_has_roles')->where('model_uuid', $legacyPivot)->count())->toBe(0)
         // An account without an email can't have been sent an invite
         ->and(Fleetbase\Models\Invite::findSentToJoinCompany(new User(), Fleetbase\Models\Company::find('company-join')))->toBeNull();
+});
+
+test('waiting invitations are listed, found by code and turned down by the person invited alone', function () {
+    $capsule = auth_controller_login_bootstrap_database();
+    auth_controller_login_insert_user($capsule, ['uuid' => 'joining-user', 'email' => 'joining@example.test', 'company_uuid' => 'company-current']);
+    auth_controller_login_insert_user($capsule, ['uuid' => 'owner-user', 'email' => 'owner@example.test', 'name' => 'Owner User']);
+    foreach (['company-current', 'company-join', 'company-other'] as $uuid) {
+        auth_controller_insert_company($capsule, ['uuid' => $uuid, 'public_id' => str_replace('-', '_', $uuid), 'name' => $uuid]);
+    }
+    $capsule->getConnection('mysql')->table('company_users')->insert([
+        ['uuid' => 'membership-current', 'user_uuid' => 'joining-user', 'company_uuid' => 'company-current', 'status' => 'active', 'external' => false],
+    ]);
+    // One to an organization the user is in already, one to somebody else
+    auth_controller_insert_join_invite($capsule, 'company-current', 'joining@example.test');
+    auth_controller_insert_join_invite($capsule, 'company-join', 'joining@example.test');
+    auth_controller_insert_join_invite($capsule, 'company-other', 'somebody@example.test');
+    $invites = $capsule->getConnection('mysql')->table('invites');
+    (clone $invites)->where('uuid', 'invite-company-join')->update(['public_id' => 'invite_join', 'code' => 'ABC1234']);
+    (clone $invites)->where('uuid', 'invite-company-other')->update(['public_id' => 'invite_other', 'code' => 'OTHER12']);
+
+    $controller = new AuthController();
+    $as         = fn (string $method, array $input = []) => auth_controller_authenticated_request($method, $input, User::find('joining-user'), '/int/v1/auth/invitations');
+    $listed     = $controller->getInvitations($as('GET'))->resolve();
+    $found      = $controller->findInvitation($as('POST', ['code' => ' abc1234 ']))->resolve();
+    $theirs     = $controller->findInvitation($as('POST', ['code' => 'OTHER12']));
+    $notMine    = $controller->declineInvitation($as('DELETE'), 'invite_other');
+    $declined   = $controller->declineInvitation($as('DELETE'), 'invite_join');
+
+    expect($listed)->toHaveCount(1)
+        ->and($listed[0]['id'])->toBe('invite_join')
+        ->and($listed[0]['organization']['name'])->toBe('company-join')
+        ->and($listed[0]['invited_by'])->toBe('Owner User')
+        ->and($listed[0]['role'])->toBeNull()
+        ->and($found['id'])->toBe('invite_join')
+        ->and($theirs->getStatusCode())->toBe(400)
+        ->and($notMine->getStatusCode())->toBe(404)
+        ->and($declined->getStatusCode())->toBe(200)
+        ->and($controller->getInvitations($as('GET'))->resolve())->toBe([])
+        ->and((clone $invites)->where('uuid', 'invite-company-other')->value('deleted_at'))->toBeNull();
+});
+
+test('joining uses the invitation up and refreshes the list of organizations', function () {
+    $capsule = auth_controller_login_bootstrap_database();
+    auth_controller_login_insert_user($capsule, ['uuid' => 'joining-user', 'email' => 'joining@example.test', 'company_uuid' => 'company-current']);
+    auth_controller_insert_company($capsule, ['uuid' => 'company-join', 'public_id' => 'company_join_public']);
+    auth_controller_insert_join_invite($capsule, 'company-join', 'joining@example.test');
+    app('cache')->put('user_organizations_v2_joining-user', ['stale' => true]);
+
+    $joined = (new AuthController())->joinOrganization(auth_controller_join_organization_request(User::find('joining-user'), 'company_join_public'));
+
+    expect($joined->getStatusCode())->toBe(200)
+        ->and($capsule->getConnection('mysql')->table('invites')->where('uuid', 'invite-company-join')->value('deleted_at'))->not->toBeNull()
+        ->and(app('cache')->get('user_organizations_v2_joining-user'))->toBeNull();
+});
+
+test('the page an invitation opens learns who invited its reader, without the code', function () {
+    $capsule = auth_controller_login_bootstrap_database();
+    auth_controller_login_insert_user($capsule, ['uuid' => 'owner-user', 'email' => 'owner@example.test', 'name' => 'Owner User']);
+    auth_controller_insert_company($capsule, ['uuid' => 'company-join', 'public_id' => 'company_join_public', 'name' => 'Join Company']);
+    auth_controller_insert_join_invite($capsule, 'company-join', 'joining@example.test');
+    $capsule->getConnection('mysql')->table('invites')->update(['uri' => 'abcDEF123', 'code' => 'ABC1234']);
+
+    $controller = new Fleetbase\Http\Controllers\Internal\v1\UserController();
+    $shown      = $controller->showCompanyInvite('abcDEF123')->getData(true);
+    $ended      = $controller->showCompanyInvite('missing');
+
+    expect($shown['organization']['name'])->toBe('Join Company')
+        ->and($shown['invited_by'])->toBe('Owner User')
+        ->and(json_encode($shown))->not->toContain('ABC1234')
+        ->and($ended->getStatusCode())->toBe(404)
+        ->and($ended->getData(true)['code'])->toBe('invitation_not_found');
+});
+
+test('login tells the console to ask for a new password after a system admin issued a one-time one', function () {
+    $capsule = auth_controller_login_bootstrap_database();
+    $capsule->getConnection('mysql')->getSchemaBuilder()->table('users', function ($table) {
+        $table->json('meta')->nullable();
+    });
+    auth_controller_login_insert_user($capsule, ['meta' => json_encode([Fleetbase\Support\AdminUsers::META_PASSWORD_CHANGE_REQUIRED => true])]);
+
+    $response = (new AuthController())->login(auth_controller_login_request([
+        'identity' => 'auth@example.test',
+        'password' => 'correct-password',
+    ]));
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and($response->getData(true))->toMatchArray(['type' => 'admin', 'password_change_required' => true]);
+});
+
+test('joining an organization succeeds when the organization cannot be told about it', function () {
+    $capsule = auth_controller_login_bootstrap_database();
+    auth_controller_login_insert_user($capsule, ['uuid' => 'joining-user', 'email' => 'joining@example.test', 'company_uuid' => 'company-current']);
+    auth_controller_insert_company($capsule, ['uuid' => 'company-join', 'public_id' => 'company_join_public']);
+    auth_controller_insert_join_invite($capsule, 'company-join', 'joining@example.test');
+    $request = auth_controller_join_organization_request(User::find('joining-user'), 'company_join_public');
+    // The notification settings cannot be read, so the notification fails
+    $capsule->getConnection('mysql')->getSchemaBuilder()->rename('settings', 'settings_unreadable');
+
+    $joined = (new AuthController())->joinOrganization($request);
+
+    expect($joined->getStatusCode())->toBe(200)
+        ->and($joined->getData(true))->toBe(['status' => 'ok'])
+        ->and($capsule->getConnection('mysql')->table('company_users')->where(['user_uuid' => 'joining-user', 'company_uuid' => 'company-join'])->exists())->toBeTrue()
+        ->and(collect(app('log')->entries)->first(fn ($entry) => $entry[0] === 'warning')[1] ?? null)->toStartWith('Could not tell the organization that an invitation was accepted: ');
 });

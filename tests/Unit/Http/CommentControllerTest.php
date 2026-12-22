@@ -683,3 +683,33 @@ test('comment created broadcasts to the subject only when the subject can be res
         ->and(Comment::isVisibilityAwareSubjectType(Fleetbase\Tests\Fixtures\Models\Order::class))->toBeTrue()
         ->and(Comment::isVisibilityAwareSubjectType('contact'))->toBeFalse();
 });
+
+test('console comments are changed and deleted by their author only', function () {
+    $capsule = comment_controller_database();
+    $capsule->getConnection('mysql')->table('comments')->insert([
+        'id'           => 3,
+        'uuid'         => '33333333-3333-4333-8333-333333333333',
+        'public_id'    => 'comment_colleague',
+        'company_uuid' => 'company-1',
+        'subject_uuid' => 'user-subject',
+        'subject_type' => '\\' . User::class,
+        'author_uuid'  => 'user-subject',
+        'content'      => 'From a colleague',
+    ]);
+
+    $controller = new Fleetbase\Http\Controllers\Internal\v1\CommentController();
+    $own        = Comment::where('public_id', 'comment_root')->first();
+    $colleague  = Comment::where('public_id', 'comment_colleague')->first();
+    $request    = Request::create('/int/v1/comments', 'DELETE');
+    $bulk       = Fleetbase\Http\Requests\Internal\BulkDeleteRequest::create('/int/v1/comments/bulk-delete', 'DELETE', ['ids' => [$own->uuid, $colleague->uuid]]);
+
+    expect($controller->onBeforeUpdate($request, $own))->toBeNull()
+        ->and($controller->onBeforeUpdate($request, $colleague)->getStatusCode())->toBe(403)
+        ->and($controller->deleteRecord($colleague->uuid, $request)->getStatusCode())->toBe(403)
+        ->and($controller->bulkDelete($bulk)->getStatusCode())->toBe(403)
+        ->and(Comment::where('company_uuid', 'company-1')->count())->toBe(2);
+
+    session(['user' => 'user-subject']);
+    expect($controller->onBeforeUpdate($request, $colleague))->toBeNull()
+        ->and($controller->onBeforeUpdate($request, $own)->getStatusCode())->toBe(403);
+});

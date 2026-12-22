@@ -798,6 +798,30 @@ class TwoFactorAuth
     }
 
     /**
+     * Turn the user's 2FA off and forget their authenticator app and recovery codes, so they can
+     * sign in with their password and set 2FA up again (a system admin's reset, after checking
+     * who they are).
+     *
+     * @return array{enabled: bool, method: ?string, authenticator: bool} what the user had before
+     */
+    public static function resetForUser(User $user): array
+    {
+        $settings = Setting::getByKey('user.' . $user->uuid . '.2fa');
+        $value    = $settings instanceof Setting && is_array($settings->value) ? $settings->value : [];
+        $before   = [
+            'enabled'       => filter_var($value['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            'method'        => $value['method'] ?? null,
+            'authenticator' => static::hasAuthenticatorApp($user),
+        ];
+
+        Setting::where('key', static::authenticatorKey($user))->delete();
+        static::saveTwoFaSettingsForUser($user, array_merge($value, ['enabled' => false, 'method' => 'email']));
+        static::logActivity($user, 'two_fa_reset', 'Two-factor authentication reset by a system admin');
+
+        return $before;
+    }
+
+    /**
      * Replace the user's recovery codes.
      *
      * @return array<int, string> the new recovery codes, which are only ever shown here

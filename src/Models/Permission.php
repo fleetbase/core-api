@@ -2,6 +2,7 @@
 
 namespace Fleetbase\Models;
 
+use Fleetbase\Support\PermissionIndex;
 use Fleetbase\Traits\Filterable;
 use Fleetbase\Traits\HasApiModelBehavior;
 use Fleetbase\Traits\HasApiModelCache;
@@ -61,6 +62,15 @@ class Permission extends BasePermission
     protected $searchableColumns = ['name'];
 
     /** @method withTrashed ghost scope for non soft deletes */
+    /**
+     * Writes retire the worker copies PermissionIndex answers authorization checks from.
+     */
+    protected static function booted(): void
+    {
+        static::saved(fn ($permission) => PermissionIndex::bumpVersion($permission->getConnectionName()));
+        static::deleted(fn ($permission) => PermissionIndex::bumpVersion($permission->getConnectionName()));
+    }
+
     public function scopeWithTrashed($query)
     {
         return $query;
@@ -78,12 +88,7 @@ class Permission extends BasePermission
      */
     public static function findByNames(array $names = []): Collection
     {
-        return Permission::where(function ($query) use ($names) {
-            $firstName = array_shift($names);
-            $query->where('name', $firstName);
-            foreach ($names as $name) {
-                $query->orWhere('name', $name);
-            }
-        })->get();
+        // Answered from the worker's copy of the table (exact names, as `name = ?` matched)
+        return PermissionIndex::findByNames($names);
     }
 }

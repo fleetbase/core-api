@@ -7,6 +7,7 @@ use Fleetbase\Http\Controllers\Controller;
 use Fleetbase\Http\Requests\AdminRequest;
 use Fleetbase\Models\OAuthClient;
 use Fleetbase\Models\OAuthGrant;
+use Fleetbase\Support\AdminAudit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -49,6 +50,8 @@ class OAuthAppController extends Controller
         $secret     = ($attributes['confidential'] ?? true) ? $client->issueSecret() : null;
         $client->save();
 
+        $this->audit('oauth_app.created', $client, null, $this->auditable($client));
+
         return new JsonResponse(['app' => $client->fresh(), 'client_secret' => $secret], 201);
     }
 
@@ -60,7 +63,10 @@ class OAuthAppController extends Controller
         $client     = OAuthClient::findOrFail($id);
         $attributes = $this->validated($request->all(), $client);
         unset($attributes['confidential']);
+        $before = $this->auditable($client);
         $client->fill($attributes)->save();
+        [$before, $after] = AdminAudit::changes($before, $this->auditable($client));
+        $this->audit('oauth_app.updated', $client, $before, $after);
 
         return new JsonResponse(['app' => $client->fresh()]);
     }
@@ -78,6 +84,8 @@ class OAuthAppController extends Controller
         $secret = $client->issueSecret();
         $client->save();
 
+        $this->audit('oauth_app.secret_rotated', $client);
+
         return new JsonResponse(['app' => $client->fresh(), 'client_secret' => $secret]);
     }
 
@@ -94,6 +102,8 @@ class OAuthAppController extends Controller
         OAuthGrant::revokeTokensFor($grants);
         OAuthGrant::expireMintedKeysFor($grants);
 
+        $this->audit('oauth_app.disabled', $client, ['disabled' => false], ['disabled' => true, 'grants_revoked' => count($grants)]);
+
         return new JsonResponse(['app' => $client->fresh()]);
     }
 
@@ -104,6 +114,8 @@ class OAuthAppController extends Controller
     {
         $client = OAuthClient::findOrFail($id);
         $client->forceFill(['disabled_at' => null])->save();
+
+        $this->audit('oauth_app.enabled', $client, ['disabled' => true], ['disabled' => false]);
 
         return new JsonResponse(['app' => $client->fresh()]);
     }
@@ -137,7 +149,15 @@ class OAuthAppController extends Controller
      */
     public function revokeGrant(AdminRequest $request, string $uuid): JsonResponse
     {
-        OAuthGrant::findOrFail($uuid)->revoke();
+        $grant = OAuthGrant::findOrFail($uuid);
+        $grant->revoke();
+
+        AdminAudit::record('oauth_grant.revoked', [
+            'subject'      => $grant,
+            'subject_name' => OAuthClient::query()->where('id', $grant->client_id)->value('name'),
+            'company'      => $grant->company_uuid,
+            'meta'         => ['user_uuid' => $grant->user_uuid],
+        ]);
 
         return new JsonResponse(['status' => 'ok']);
     }
@@ -199,5 +219,26 @@ class OAuthAppController extends Controller
         }
 
         return $attributes;
+    }
+
+    /**
+     * Record a change to an OAuth app in the admin audit log.
+     */
+    protected function audit(string $action, OAuthClient $client, ?array $before = null, ?array $after = null): void
+    {
+        AdminAudit::record($action, [
+            'subject'      => $client,
+            'subject_uuid' => (string) $client->id,
+            'before'       => $before,
+            'after'        => $after,
+        ]);
+    }
+
+    /**
+     * The app's fields worth keeping in the log (never its secret).
+     */
+    protected function auditable(OAuthClient $client): array
+    {
+        return array_intersect_key($client->attributesToArray(), array_flip(['name', 'description', 'redirect_uris', 'allowed_scopes', 'logo_url', 'website_url', 'privacy_url', 'terms_url', 'official', 'development', 'disabled_at']));
     }
 }

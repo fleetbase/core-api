@@ -9,11 +9,11 @@ use Fleetbase\Support\Http;
 use Fleetbase\Support\QueryOptimizer;
 use Fleetbase\Support\RequestRelations;
 use Fleetbase\Support\Resolve;
+use Fleetbase\Support\SchemaColumns;
 use Fleetbase\Support\Utils;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
@@ -75,6 +75,13 @@ trait HasApiModelBehavior
 
     /**
      * Invalidate API cache when model changes.
+     *
+     * The one invalidation a write makes; HasApiModelCache defers its own hooks to
+     * this one when a model uses both traits. Versions are bumped for the model's
+     * own company, and for the session's company when that differs (a user writing
+     * another company's record, e.g. a network's store), so lists of either reflect
+     * the write. A record without a company bumps the table wide version, which
+     * every company's lists of the table carry.
      */
     protected function invalidateApiCacheOnChange(): void
     {
@@ -82,12 +89,16 @@ trait HasApiModelBehavior
             return;
         }
 
-        // Get company UUID if available
-        $companyUuid = session('company', $this->company_uuid);
+        $ownCompany     = $this->getAttribute('company_uuid');
+        $sessionCompany = session('company');
+        $companies      = array_unique(array_filter([$ownCompany, $sessionCompany]));
+        if (!$ownCompany) {
+            $companies[] = null;
+        }
 
-        // Use ApiModelCache if available
-        ApiModelCache::invalidateModelCache($this, $companyUuid);
-        ApiModelCache::invalidateModelCache(new self(), $companyUuid);
+        foreach ($companies as $companyUuid) {
+            ApiModelCache::invalidateModelCache($this, $companyUuid);
+        }
     }
 
     /**
@@ -699,7 +710,7 @@ trait HasApiModelBehavior
             }
 
             // Handle special keywords that don't care about column name
-            if (Schema::hasColumn($this->getTable(), $this->getCreatedAtColumn())) {
+            if (SchemaColumns::has(null, $this->getTable(), $this->getCreatedAtColumn())) {
                 $sortLower = strtolower($sort);
 
                 if ($sortLower === 'latest') {
@@ -1399,7 +1410,7 @@ trait HasApiModelBehavior
             $connectionName = $connection->getName();
         }
 
-        return Schema::connection($connectionName)->hasColumn($this->getTable(), $columnName);
+        return SchemaColumns::has($connectionName, $this->getTable(), $columnName);
     }
 
     /**
@@ -1469,7 +1480,7 @@ trait HasApiModelBehavior
         // only thing keeping the lookup inside the caller's tenant
         // (GHSA-3wj9-hh56-7fw7).
         $companyUuid = session('company');
-        if ($companyUuid && Schema::hasColumn($instance->getTable(), 'company_uuid')) {
+        if ($companyUuid && SchemaColumns::has(null, $instance->getTable(), 'company_uuid')) {
             $query->where($instance->qualifyColumn('company_uuid'), $companyUuid);
         }
 
@@ -1493,7 +1504,7 @@ trait HasApiModelBehavior
      */
     protected function isBaseColumn(string $column): bool
     {
-        return !str_contains($column, '.') && Schema::hasColumn($this->getTable(), $column);
+        return !str_contains($column, '.') && SchemaColumns::has(null, $this->getTable(), $column);
     }
 
     /**

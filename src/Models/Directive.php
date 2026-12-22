@@ -4,6 +4,7 @@ namespace Fleetbase\Models;
 
 use Fleetbase\Casts\Json;
 use Fleetbase\Support\DirectiveParser;
+use Fleetbase\Support\PermissionIndex;
 use Fleetbase\Traits\HasUuid;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
@@ -18,6 +19,18 @@ class Directive extends Model
      * @var string
      */
     protected $connection = 'mysql';
+
+    /**
+     * Writes retire the worker copies PermissionIndex answers authorization checks from.
+     */
+    protected static function booted(): void
+    {
+        foreach (['saved', 'deleted', 'restored'] as $event) {
+            if (method_exists(static::class, $event)) {
+                static::$event(fn ($model) => PermissionIndex::bumpVersion($model->getConnectionName()));
+            }
+        }
+    }
 
     /**
      * The database table used by the model.

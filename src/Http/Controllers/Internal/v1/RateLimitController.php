@@ -5,6 +5,7 @@ namespace Fleetbase\Http\Controllers\Internal\v1;
 use Fleetbase\Http\Controllers\Controller;
 use Fleetbase\Http\Requests\AdminRequest;
 use Fleetbase\Models\Company;
+use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\ApiConsumerMetrics;
 use Fleetbase\Support\ApiRateLimits;
 use Illuminate\Http\JsonResponse;
@@ -43,7 +44,11 @@ class RateLimitController extends Controller
             'overrides.*.note'          => ['nullable', 'string', 'max:255'],
         ]);
 
-        return response()->json($this->settingsPayload(ApiRateLimits::store($validated)));
+        $before   = ApiRateLimits::settings();
+        $settings = ApiRateLimits::store($validated);
+        $this->audit('rate_limits.updated', $before, $settings);
+
+        return response()->json($this->settingsPayload($settings));
     }
 
     /**
@@ -51,7 +56,11 @@ class RateLimitController extends Controller
      */
     public function resetSettings(AdminRequest $request): JsonResponse
     {
-        return response()->json($this->settingsPayload(ApiRateLimits::reset()));
+        $before   = ApiRateLimits::settings();
+        $settings = ApiRateLimits::reset();
+        $this->audit('rate_limits.reset', $before, $settings);
+
+        return response()->json($this->settingsPayload($settings));
     }
 
     /**
@@ -90,6 +99,12 @@ class RateLimitController extends Controller
 
         RateLimiter::clear($signature);
 
+        AdminAudit::record('rate_limits.consumer_reset', [
+            'subject_type' => 'rate_limit_consumer',
+            'subject_uuid' => $signature,
+            'subject_name' => 'API consumer ' . substr($signature, 0, 8),
+        ]);
+
         return response()->json(['status' => 'OK']);
     }
 
@@ -113,5 +128,21 @@ class RateLimitController extends Controller
             'defaults'       => ApiRateLimits::defaults(),
             'unlimited_keys' => count(config('api.throttle.unlimited_keys', [])),
         ];
+    }
+
+    /**
+     * Record a change to the rate-limit settings in the admin audit log.
+     */
+    protected function audit(string $action, array $before, array $after): void
+    {
+        [$before, $after] = AdminAudit::changes($before, $after);
+
+        AdminAudit::record($action, [
+            'subject_type' => 'setting',
+            'subject_uuid' => 'rate_limits',
+            'subject_name' => 'API rate limits',
+            'before'       => $before,
+            'after'        => $after,
+        ]);
     }
 }

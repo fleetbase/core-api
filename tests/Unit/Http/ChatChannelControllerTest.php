@@ -237,6 +237,26 @@ class PublicChatChannelControllerRoute
     }
 }
 
+class InternalChatChannelControllerRoute extends PublicChatChannelControllerRoute
+{
+    public function __construct(private string $action = 'queryRecord')
+    {
+        parent::__construct($action);
+    }
+
+    public function getAction(?string $key = null): mixed
+    {
+        $action = ['controller' => ChatChannelController::class . '@' . $this->action];
+
+        return $key ? $action[$key] ?? null : $action;
+    }
+
+    public function uri(): string
+    {
+        return 'int/v1/chat-channels';
+    }
+}
+
 class ChatChannelControllerNotificationDispatcherFake implements NotificationDispatcher
 {
     public array $sent = [];
@@ -586,6 +606,8 @@ function chat_channel_controller_reflect(string $method, string $id): mixed
 
 afterEach(function () {
     session()->flush();
+    // Internal list and find responses set the wrapper key every resource shares
+    Illuminate\Http\Resources\Json\JsonResource::wrap('data');
     config([
         'api.cache.enabled'       => null,
         'database.default'        => null,
@@ -747,6 +769,129 @@ test('internal chat channel aggregate unread count sums only channels for the cu
 
     expect($response->getStatusCode())->toBe(200)
         ->and($response->getData(true))->toBe(['unreadCount' => 2]);
+});
+
+/**
+ * Adds channels that each hold two participants, two messages (one read by the current user),
+ * an attachment and a log.
+ */
+function chat_channel_controller_seed_busy_channels(Capsule $capsule, int $count): void
+{
+    $connection = $capsule->getConnection('mysql');
+    for ($i = 1; $i <= $count; $i++) {
+        $at    = sprintf('2026-07-18 02:%02d:00', $i);
+        $later = sprintf('2026-07-18 02:%02d:30', $i);
+        $row   = ['company_uuid' => 'company-1', 'created_at' => $at, 'updated_at' => $at];
+        $in    = $row + ['chat_channel_uuid' => "busy-$i"];
+        $connection->table('chat_channels')->insert($row + ['uuid' => "busy-$i", 'public_id' => "chat_busy_$i", 'created_by_uuid' => 'user-current', 'name' => $i % 2 ? "Busy $i" : null]);
+        $connection->table('chat_participants')->insert([
+            $in + ['uuid' => "busy-$i-current", 'public_id' => "busy_{$i}_current", 'user_uuid' => 'user-current'],
+            $in + ['uuid' => "busy-$i-active", 'public_id' => "busy_{$i}_active", 'user_uuid' => 'user-active'],
+        ]);
+        $connection->table('chat_messages')->insert([
+            $in + ['uuid' => "busy-$i-read", 'public_id' => "busy_{$i}_read", 'sender_uuid' => "busy-$i-active", 'content' => 'read'],
+            array_merge($in, ['uuid' => "busy-$i-unread", 'public_id' => "busy_{$i}_unread", 'sender_uuid' => "busy-$i-active", 'content' => 'unread', 'created_at' => $later]),
+        ]);
+        $connection->table('chat_receipts')->insert($row + ['uuid' => "busy-$i-receipt", 'chat_message_uuid' => "busy-$i-read", 'participant_uuid' => "busy-$i-current", 'read_at' => $at]);
+        $connection->table('files')->insert($row + ['uuid' => "busy-$i-file", 'public_id' => "busy_{$i}_file", 'disk' => 'local', 'path' => "chat/$i.pdf"]);
+        $connection->table('chat_attachments')->insert($in + ['uuid' => "busy-$i-attachment", 'public_id' => "busy_{$i}_attachment", 'chat_message_uuid' => "busy-$i-read", 'sender_uuid' => "busy-$i-active", 'file_uuid' => "busy-$i-file"]);
+        $connection->table('chat_logs')->insert($in + ['uuid' => "busy-$i-log", 'public_id' => "busy_{$i}_log", 'initiator_uuid' => "busy-$i-current", 'event_type' => 'created_chat', 'content' => '{subject.0.name} has created a new chat.', 'subjects' => '["user:user-current"]', 'status' => 'complete']);
+    }
+}
+
+/**
+ * How many queries the callback runs, on any connection.
+ */
+function chat_channel_controller_count_queries(Capsule $capsule, Closure $callback): int
+{
+    $count = 0;
+    $capsule->getDatabaseManager()->listen(function () use (&$count) {
+        $count++;
+    });
+    $callback();
+
+    return $count;
+}
+
+test('chat channels read together answer as they do one at a time', function (bool $isPublic) {
+    $capsule = chat_channel_controller_database();
+    chat_channel_controller_seed_busy_channels($capsule, 4);
+    $payload = function (bool $preload) use ($isPublic): array {
+        $channels = ChatChannel::where('company_uuid', 'company-1')->orderBy('uuid')->get();
+        if ($isPublic) {
+            // The public list cuts each feed; two of these channels' entries are left out.
+            $channels->each->limitFeed(1);
+        }
+        if ($preload) {
+            ChatChannel::preloadForResponse($channels);
+        }
+        // Resources tell a public request from the route of the current request
+        $request = $isPublic ? public_chat_channel_query_request() : Request::create('/int/v1/chat-channels', 'GET');
+        Container::getInstance()->instance('request', $request);
+
+        return json_decode(json_encode(Fleetbase\Http\Resources\ChatChannel::collection($channels)->resolve($request)), true);
+    };
+
+    $together = $payload(true);
+
+    expect($together)->toBe($payload(false))
+        ->and($together)->toHaveCount(5)
+        ->and(data_get($together, '0.last_message.content'))->toBe('unread')
+        ->and(data_get($together, '0.feed_truncated'))->toBe($isPublic ? true : null);
+})->with(['internal' => [false], 'public' => [true]]);
+
+test('a list of chat channels takes as many queries with twenty channels as with two', function () {
+    $countFor = function (int $channels): int {
+        $capsule = chat_channel_controller_database();
+        chat_channel_controller_seed_busy_channels($capsule, $channels);
+        $user    = User::query()->whereKey('user-current')->first();
+        $request = Request::create('/int/v1/chat-channels', 'GET');
+        Container::getInstance()->instance('request', $request);
+
+        return chat_channel_controller_count_queries($capsule, function () use ($user, $request, $channels) {
+            $records = ChatChannel::where('uuid', 'like', 'busy-%')->get();
+            ChatChannel::preloadForResponse($records, $user);
+            json_encode(Fleetbase\Http\Resources\ChatChannel::collection($records)->resolve($request));
+
+            expect($records)->toHaveCount($channels)
+                ->and($records->map->getUnreadMessageCountForUser($user)->unique()->all())->toBe([1]);
+        });
+    };
+
+    $two = $countFor(2);
+
+    expect($two)->toBeLessThanOrEqual(20)
+        ->and($countFor(20))->toBe($two);
+});
+
+test('the unread count can list the channels of the active company and stays at a fixed number of queries', function () {
+    $countFor = function (int $channels): int {
+        $capsule = chat_channel_controller_database();
+        chat_channel_controller_seed_busy_channels($capsule, $channels);
+        session(['company' => 'company-1', 'user' => 'user-current']);
+        $user    = User::query()->whereKey('user-current')->first();
+        $request = Request::create('/int/v1/chat-channels/unread-count?channels=1');
+        $request->setUserResolver(fn () => $user);
+
+        return chat_channel_controller_count_queries($capsule, function () use ($request, $channels) {
+            $data = chat_channel_controller()->getUnreadCount($request)->getData(true);
+
+            expect($data['unreadCount'])->toBe($channels)
+                ->and($data['channels'])->toHaveCount($channels + 1)
+                ->and($data['channels'][0])->toBe([
+                    'uuid'             => "busy-$channels",
+                    'public_id'        => "chat_busy_$channels",
+                    'participant_uuid' => "busy-$channels-current",
+                    'unread_count'     => 1,
+                ])
+                ->and(collect($data['channels'])->pluck('uuid'))->not->toContain('channel-other-company');
+        });
+    };
+
+    $two = $countFor(2);
+
+    expect($two)->toBeLessThanOrEqual(6)
+        ->and($countFor(20))->toBe($two);
 });
 
 test('internal chat message controller creates attachments and notifies participants', function () {
@@ -1337,4 +1482,90 @@ test('public chat channel list caps each feed and find pages through the rest', 
         ->and($oldest['feed_truncated'])->toBeFalse()
         ->and($ids($oldest))->toHaveCount(8)
         ->and($invalid->getStatusCode())->toBe(422);
+});
+
+/**
+ * An internal chat channel request, signed in as the given user (none: no session at all).
+ */
+function chat_channel_controller_internal_request(?string $userUuid, array $query = [], string $action = 'queryRecord'): Request
+{
+    // Internal lists page through fastPaginate, which the test install does not ship
+    Illuminate\Database\Eloquent\Builder::macro('fastPaginate', function (int $perPage = 15, array $columns = ['*']) {
+        return $this->limit($perPage)->get($columns);
+    });
+
+    $request = Request::create('/int/v1/chat-channels', 'GET', $query);
+    $request->setRouteResolver(fn () => new InternalChatChannelControllerRoute($action));
+    if ($userUuid) {
+        $store = new Illuminate\Session\Store('chat-channels', new Illuminate\Session\ArraySessionHandler(120));
+        $store->put(['company' => session('company'), 'user' => session('user')]);
+        $request->setLaravelSession($store);
+        $request->setUserResolver(fn () => User::query()->whereKey($userUuid)->first());
+    }
+    Container::getInstance()->instance('request', $request);
+
+    return $request;
+}
+
+/**
+ * The unread counts the channel holds, read ahead for its response, by user uuid.
+ */
+function chat_channel_controller_preloaded_counts(ChatChannel $channel): array
+{
+    return (fn () => $this->preloadedUnreadCounts)->call($channel);
+}
+
+test('internal chat channel list and find count the signed-in reader\'s unread messages up front', function () {
+    $capsule = chat_channel_controller_database();
+    session(['company' => 'company-1', 'user' => 'user-current']);
+    public_chat_channel_insert_message($capsule, 'from-active', 'participant-active', '2026-07-18 03:00:00');
+    public_chat_channel_insert_message($capsule, 'own', 'participant-current', '2026-07-18 03:01:00');
+
+    $list   = chat_channel_controller()->queryRecord(chat_channel_controller_internal_request('user-current'));
+    $single = chat_channel_controller()->queryRecord(chat_channel_controller_internal_request('user-current', ['single' => 1]));
+    $found  = chat_channel_controller()->findRecord(chat_channel_controller_internal_request('user-current', [], 'findRecord'), 'chat_current');
+
+    expect($list)->toBeInstanceOf(Illuminate\Http\Resources\Json\ResourceCollection::class)
+        ->and($list->collection->map->resource->pluck('uuid')->all())->toBe(['channel-current'])
+        ->and(chat_channel_controller_preloaded_counts($list->collection->first()->resource))->toBe(['user-current' => 1])
+        ->and($single)->toBeInstanceOf(Fleetbase\Http\Resources\ChatChannel::class)
+        ->and(chat_channel_controller_preloaded_counts($single->resource))->toBe(['user-current' => 1])
+        ->and($found)->toBeArray()
+        ->and(chat_channel_controller_preloaded_counts($found['chat_channel']->resource))->toBe(['user-current' => 1]);
+});
+
+test('internal chat channel list counts nothing ahead without a session, and find answers 404 for a channel it cannot see', function () {
+    chat_channel_controller_database();
+    session(['company' => 'company-1', 'user' => 'user-current']);
+
+    $anonymous = chat_channel_controller()->queryRecord(chat_channel_controller_internal_request(null));
+    $missing   = chat_channel_controller()->findRecord(chat_channel_controller_internal_request('user-current', [], 'findRecord'), 'chat_other');
+
+    expect($anonymous->collection)->toHaveCount(1)
+        ->and(chat_channel_controller_preloaded_counts($anonymous->collection->first()->resource))->toBe([])
+        ->and($missing->getStatusCode())->toBe(404);
+});
+
+test('unread counts are zero for channels the user takes no part in, without counting messages', function () {
+    $capsule = chat_channel_controller_database();
+    public_chat_channel_insert_message($capsule, 'unseen', 'participant-active', '2026-07-18 03:00:00');
+    $user = User::query()->whereKey('user-extra')->first();
+
+    $queries = chat_channel_controller_count_queries($capsule, function () use ($user, &$counts) {
+        $counts = ChatChannel::unreadCountsForUser($user, ['channel-current', 'channel-other-company']);
+    });
+
+    expect($counts)->toBe(['channel-current' => 0, 'channel-other-company' => 0])
+        ->and($queries)->toBe(1);
+});
+
+test('internal chat channel list of an organization without channels reads nothing ahead', function () {
+    $capsule = chat_channel_controller_database();
+    session(['company' => 'company-3', 'user' => 'user-current']);
+
+    $list    = chat_channel_controller()->queryRecord(chat_channel_controller_internal_request('user-current'));
+    $queries = chat_channel_controller_count_queries($capsule, fn () => ChatChannel::preloadForResponse([], User::query()->make(['uuid' => 'user-current'])));
+
+    expect($list->collection)->toHaveCount(0)
+        ->and($queries)->toBe(0);
 });

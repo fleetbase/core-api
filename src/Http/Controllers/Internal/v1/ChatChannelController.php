@@ -7,7 +7,10 @@ use Fleetbase\Http\Resources\User as UserResource;
 use Fleetbase\Models\ChatChannel;
 use Fleetbase\Models\ChatParticipant;
 use Fleetbase\Models\User;
+use Fleetbase\Support\Auth;
 use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Http\Resources\Json\ResourceCollection;
 
 class ChatChannelController extends FleetbaseController
 {
@@ -17,6 +20,54 @@ class ChatChannelController extends FleetbaseController
      * @var string
      */
     public $resource = 'chat_channel';
+
+    /**
+     * How many channels the unread count lists, the most recently active first.
+     */
+    public const UNREAD_CHANNELS_LIMIT = 50;
+
+    /**
+     * Lists the user's chat channels, everything they show read together.
+     *
+     * @return \Illuminate\Http\Response
+     */
+    public function queryRecord(Request $request)
+    {
+        $response = parent::queryRecord($request);
+        if ($response instanceof ResourceCollection) {
+            ChatChannel::preloadForResponse($response->collection->map->resource, $this->reader($request));
+        } elseif ($response instanceof JsonResource) {
+            ChatChannel::preloadForResponse([$response->resource], $this->reader($request));
+        }
+
+        return $response;
+    }
+
+    /**
+     * Finds one chat channel, everything it shows read together.
+     *
+     * @param string $id
+     *
+     * @return \Illuminate\Http\Response
+     */
+    public function findRecord(Request $request, $id)
+    {
+        $response = parent::findRecord($request, $id);
+        $resource = is_array($response) ? data_get($response, $this->resourceSingularlName) : null;
+        if ($resource instanceof JsonResource) {
+            ChatChannel::preloadForResponse([$resource->resource], $this->reader($request));
+        }
+
+        return $response;
+    }
+
+    /**
+     * Whose unread messages the channel resource counts.
+     */
+    protected function reader(Request $request): ?User
+    {
+        return $request->hasSession() ? Auth::getUserFromSession($request) : null;
+    }
 
     /**
      * Creates a chat channel and optional initial participants.
@@ -124,23 +175,43 @@ class ChatChannelController extends FleetbaseController
      * This method aggregates the unread messages for all channels in which the current user is a participant.
      * It returns the total unread count as a JSON response.
      *
+     * With `channels=1` the response also lists the user's channels in the current organisation,
+     * by their ids and unread count only. That is all the console's chat badge needs to count and
+     * to hear of new messages, without loading the conversations themselves.
+     *
      * @param Request $request the incoming request instance
      *
      * @return \Illuminate\Http\JsonResponse
      */
     public function getUnreadCount(Request $request)
     {
-        $unreadCount  = 0;
-        $userUuid     = $request->user()->uuid;
-        $chatChannels = ChatChannel::whereHas('participants', function ($query) use ($userUuid) {
-            $query->where('user_uuid', $userUuid);
-        })->get();
+        $user         = $request->user();
+        $channelsOf   = fn () => ChatChannel::whereHas('participants', function ($query) use ($user) {
+            $query->where('user_uuid', $user->uuid);
+        });
+        $counts       = ChatChannel::unreadCountsForUser($user, $channelsOf()->pluck('uuid'));
+        $response     = ['unreadCount' => array_sum($counts)];
 
-        foreach ($chatChannels as $chatChannel) {
-            $unreadCount += $chatChannel->getUnreadMessageCountForUser($request->user());
+        if ($request->boolean('channels')) {
+            $channels = $channelsOf()
+                ->where('company_uuid', session('company'))
+                ->select(['uuid', 'public_id', 'created_at'])
+                ->withMax('messages', 'created_at')
+                ->get()
+                ->sortByDesc(fn ($channel) => (string) ($channel->messages_max_created_at ?? $channel->created_at))
+                ->take(static::UNREAD_CHANNELS_LIMIT)
+                ->values();
+            $participants = ChatChannel::participantUuidsForUser($user, $channels->pluck('uuid')->all());
+
+            $response['channels'] = $channels->map(fn ($channel) => [
+                'uuid'             => $channel->uuid,
+                'public_id'        => $channel->public_id,
+                'participant_uuid' => $participants[$channel->uuid] ?? null,
+                'unread_count'     => $counts[$channel->uuid] ?? 0,
+            ]);
         }
 
-        return response()->json(['unreadCount' => $unreadCount]);
+        return response()->json($response);
     }
 
     protected function companyUserQuery(string $id)

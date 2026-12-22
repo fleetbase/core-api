@@ -12,7 +12,7 @@ on:
     tags:
       - 'v*'
   pull_request:
-    branches: [ main, 'dev-v*', 'release/v*' ]
+    branches: [ main, 'feature/map-canvas', 'dev-v*', 'release/v*' ]
 
 # A newer push to the same pull request or branch makes the running check stale.
 concurrency:

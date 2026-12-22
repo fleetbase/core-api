@@ -246,6 +246,51 @@ class ApiModelCacheUncallableRelationsOrder extends ApiModelCacheRelationsOrder
     }
 }
 
+/** A controller action that opts out of authorization: its requests need no permissions, so they carry no directives. */
+class ApiModelCacheUnguardedController
+{
+    #[Fleetbase\Attributes\SkipAuthorizationCheck]
+    public function queryRecord(): void
+    {
+    }
+}
+
+/** The parts of a route the authorization and internal-request checks read. */
+class ApiModelCacheRouteFake
+{
+    public array $action = [];
+
+    public function __construct(private string $uri, private string $controllerAction = ApiModelCacheUnguardedController::class . '@queryRecord')
+    {
+    }
+
+    public function uri(): string
+    {
+        return $this->uri;
+    }
+
+    public function getAction(?string $key = null): string|array
+    {
+        return $key === 'controller' ? $this->controllerAction : ['controller' => $this->controllerAction];
+    }
+
+    public function getActionMethod(): string
+    {
+        return str($this->controllerAction)->after('@')->toString();
+    }
+}
+
+/** A model using both API traits, as Transaction and Category do. */
+class ApiModelCacheBothTraitsTestModel extends Model
+{
+    use Fleetbase\Traits\HasApiModelBehavior;
+    use HasApiModelCache;
+
+    protected $table      = 'orders';
+    protected $guarded    = [];
+    public $timestamps    = false;
+}
+
 class ApiModelCacheTestLock
 {
     public function __construct(private ApiModelCacheTestStore $store)
@@ -518,14 +563,18 @@ function api_model_cache_scoped_request(string $path, array $session, array $que
 function api_model_cache_internal_request(array $query = [], mixed $company = 'company-1'): Request
 {
     $request = api_model_cache_request($query, $company);
-    $request->setRouteResolver(fn () => new class {
-        public array $action = [];
+    $route   = new ApiModelCacheRouteFake('int/v1/orders');
+    $request->setRouteResolver(fn () => $route);
 
-        public function uri(): string
-        {
-            return 'int/v1/orders';
-        }
-    });
+    return $request;
+}
+
+/** A public API list request routed to an action that needs no permissions. */
+function api_model_cache_routed_request(array $query = [], mixed $company = 'company-1'): Request
+{
+    $request = api_model_cache_request($query, $company);
+    $route   = new ApiModelCacheRouteFake('v1/orders');
+    $request->setRouteResolver(fn () => $route);
 
     return $request;
 }
@@ -933,8 +982,9 @@ test('api model cache invalidates scoped query and model caches and advances que
         ->and(ApiModelCache::getCacheKey())->toBeNull()
         ->and($store->get('api_query_version:orders:company-1'))->toBe(1)
         ->and($store->get('api_model_version:orders'))->toBe(1)
-        ->and($store->flushedTags)->toContain(['api_cache', 'api_model:orders', 'company:company-1'])
-        ->and($store->flushedTags)->toContain(['api_cache', 'api_model:orders', 'api_query:orders', 'company:company-1']);
+        // A model write only bumps versions: flushing the shared tags would empty every
+        // table's and every tenant's API cache (audit B-3).
+        ->and($store->flushedTags)->toBe([]);
 
     ApiModelCache::invalidateQueryCache($model, $request);
 
@@ -1066,10 +1116,11 @@ test('api model cache invalidation never fails the write when the cache is unava
 
     ApiModelCache::invalidateModelCache(api_model_cache_model(), 'company-1');
 
-    expect($logger->errors)->toHaveCount(2)
+    // Only the version bump touches the cache now; no tag flush is attempted.
+    expect($logger->errors)->toHaveCount(1)
         ->and($logger->errors[0]['message'])->toBe('Failed to advance API cache versions')
         ->and($logger->errors[0]['context']['keys'])->toBe(['api_query_version:orders:company-1', 'api_model_version:orders'])
-        ->and($logger->errors[1]['message'])->toBe('Failed to invalidate cache');
+        ->and($store->flushedTags)->toBe([]);
 });
 
 test('api model cache skips invalidation inside a withoutInvalidating scope only', function () {
@@ -1481,7 +1532,7 @@ test('api model cache warmup logs failures without leaking exceptions', function
 test('has api model cache caches request queries with callback markers page offsets and mutation hooks', function () {
     api_model_cache_trait_database();
     $model   = new ApiModelCacheTraitTestModel();
-    $request = api_model_cache_request([
+    $request = api_model_cache_routed_request([
         'status' => 'active',
         'limit'  => 1,
         'page'   => 2,
@@ -1513,7 +1564,7 @@ test('has api model cache caches request queries with callback markers page offs
 test('has api model cache preserves explicit unlimited limits for public collection queries', function () {
     api_model_cache_trait_database();
 
-    $result = (new ApiModelCacheTraitTestModel())->queryFromRequestCached(api_model_cache_request([
+    $result = (new ApiModelCacheTraitTestModel())->queryFromRequestCached(api_model_cache_routed_request([
         'status' => 'active',
         'limit'  => -1,
     ]));
@@ -1618,10 +1669,72 @@ test('has api model cache boot hooks invalidate cache on model lifecycle events'
     $softDeletingModel->delete();
     $softDeletingModel->restore();
 
-    expect($store->flushedTags)->toContain(['api_cache', 'api_model:orders', 'company:company-1'])
-        ->and($store->flushedTags)->toContain(['api_cache', 'api_model:orders', 'api_query:orders', 'company:company-1']);
+    // Each lifecycle event bumps the versions once (created, updated, deleted; created,
+    // deleted, and a restore's save fires updated then restored) and flushes no tags.
+    expect($store->get('api_query_version:orders:company-1'))->toBe(7)
+        ->and($store->get('api_model_version:orders'))->toBe(7)
+        ->and($store->flushedTags)->toBe([]);
 
     Model::unsetEventDispatcher();
+});
+
+test('a model using both api traits invalidates once per write, for its own and the session company', function () {
+    api_model_cache_trait_database();
+    $store = app('cache');
+
+    Model::setEventDispatcher(new Dispatcher(app()));
+    Model::clearBootedModels();
+
+    session(['company' => 'company-1']);
+    $model = ApiModelCacheBothTraitsTestModel::create([
+        'uuid'         => 'order-both',
+        'public_id'    => 'order_public_both',
+        'company_uuid' => 'company-1',
+        'status'       => 'active',
+    ]);
+    $model->status = 'inactive';
+    $model->save();
+
+    // A record of another company written from this session bumps both companies' lists.
+    ApiModelCacheBothTraitsTestModel::create([
+        'uuid'         => 'order-network',
+        'public_id'    => 'order_public_network',
+        'company_uuid' => 'company-2',
+        'status'       => 'active',
+    ]);
+
+    // A record without a company bumps the table wide version every company's lists carry.
+    session(['company' => null]);
+    ApiModelCacheBothTraitsTestModel::create([
+        'uuid'      => 'order-unowned',
+        'public_id' => 'order_public_unowned',
+        'status'    => 'active',
+    ]);
+
+    expect($store->get('api_query_version:orders:company-1'))->toBe(3)
+        ->and($store->get('api_query_version:orders:company-2'))->toBe(1)
+        ->and($store->get('api_query_version:orders:'))->toBe(1)
+        ->and($store->get('api_model_version:orders'))->toBe(5)
+        ->and($store->flushedTags)->toBe([]);
+
+    Model::unsetEventDispatcher();
+});
+
+test('has api model cache never caches a list narrowed by authorization directives', function () {
+    api_model_cache_trait_database();
+    $store   = app('cache');
+    $request = api_model_cache_routed_request(['status' => 'active']);
+    // The directives resolved for this request (memoized on it by Auth::getDirectivesFromRequest())
+    $request->attributes->set('fleetbase.directives.guest', collect(['directive']));
+
+    $first  = (new ApiModelCacheTraitTestModel())->queryFromRequestCached($request);
+    $second = (new ApiModelCacheTraitTestModel())->queryFromRequestCached($request);
+
+    expect(Auth::getDirectivesFromRequest($request)->all())->toBe(['directive'])
+        ->and($first->pluck('uuid')->all())->toBe(['order-1', 'order-2'])
+        ->and($second->pluck('uuid')->all())->toBe(['order-1', 'order-2'])
+        ->and(ApiModelCache::getCacheStatus())->toBeNull()
+        ->and($store->taggedValues)->toBe([]);
 });
 
 test('has api model cache wraps id public id relationship invalidation and stats helpers', function () {
@@ -1664,8 +1777,9 @@ test('has api model cache wraps id public id relationship invalidation and stats
             'name' => 'payload for order-relationship',
         ])
         ->and($model->getRelation('cached_payload'))->toBe($firstRelation)
-        ->and($store->flushedTags)->toContain(['api_cache', 'api_model:orders', 'company:company-1'])
-        ->and($store->flushedTags)->toContain(['api_cache', 'api_model:orders', 'api_query:orders', 'company:company-1'])
+        // invalidateApiCache() bumps the versions; only the explicit company invalidation flushes its tag
+        ->and($store->get('api_query_version:orders:company-1'))->toBeGreaterThanOrEqual(1)
+        ->and($store->flushedTags)->not->toContain(['api_cache', 'api_model:orders', 'company:company-1'])
         ->and($store->forgotten[0]['key'])->toStartWith('{api_query}:mysql:orders:company_company-1:')
         ->and(ApiModelCacheTraitTestModel::getCacheStats())->toMatchArray([
             'enabled' => true,
