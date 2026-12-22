@@ -1,15 +1,18 @@
-> v2.0.13 ~ "Extension public APIs scope their own lists"
+> v2.0.14 ~ "libphonenumber 9.0.46: earlier versions have a security advisory"
 
-# v2.0.13 — Extension public APIs scope their own lists
+# v2.0.14 — libphonenumber 9.0.46
 
-## Fixed
+## Security
 
-- **A Storefront network shows its member stores from other organizations again.** Since 2.0.9 a list on an extension's public API (`storefront/v1/...`) was always limited to the session's organization. A network that includes stores from other organizations lost those stores' products, store categories, food trucks and reviews in its app.
-  - `Http::isExtensionPublicRequest()` recognises an extension's public API: a `v1` route under an extension prefix, not an internal (`int`) one.
-  - On those routes a model's filter now scopes the list with its `queryForPublic()`, as on core's own `v1/` routes. Without that method the organization clause still applies, so nothing widens unless the extension's filter says so.
-  - Filters that already define `queryForPublic()` (core's own filters, Ledger's) apply the same organization limit there that core applied before.
+- **`giggsey/libphonenumber-for-php` is now `^9.0.46`.** Every earlier version, 8.x included, is affected by [GHSA-3cvc-gvcf-v335](https://github.com/giggsey/libphonenumber-for-php/security/advisories/GHSA-3cvc-gvcf-v335) (quadratic run time in `findNumbers()`, medium), so Composer refuses to install them and an install of 2.0.13 or earlier no longer resolves.
+
+## Changed
+
+- libphonenumber 9 makes `PhoneNumberFormat` and `PhoneNumberType` enums.
+  - `PhoneValidator::typeName()` takes a `PhoneNumberType` and returns its name.
+  - `ParsePhone`'s `$format` parameters are documented as `PhoneNumberFormat`. Passing `PhoneNumberFormat::E164`, `NATIONAL` and so on works as before.
 
 ## Upgrade Steps
 
 - No migration and no configuration.
-- **Extensions:** a filter's `queryForPublic()` now also runs on the extension's own public routes (`{prefix}/v1/...`). Make sure it scopes the list to the tenant or storefront. Storefront 0.5.2 needs this release.
+- **Extensions** that use libphonenumber themselves must allow `^9.0.46`. Code that compares a number type or format with an integer must compare with the enum case instead.
