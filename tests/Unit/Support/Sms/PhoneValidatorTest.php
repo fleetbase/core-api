@@ -1,6 +1,7 @@
 <?php
 
 use Fleetbase\Support\Sms\PhoneValidator;
+use libphonenumber\PhoneNumberType;
 
 test('phone validator accepts valid mobile numbers from any country when no allowlist is configured', function () {
     $uk = PhoneValidator::validate('+44 7400 100123');
@@ -70,6 +71,6 @@ test('phone validator explains refusals without naming the rule', function () {
         ->and(PhoneValidator::messageFor(PhoneValidator::REASON_TYPE_NOT_ALLOWED))->toBe('The phone number provided cannot receive text messages.')
         ->and(PhoneValidator::messageFor(PhoneValidator::REASON_PREFIX_BLOCKED))->toBe('Text messages cannot be sent to this phone number.')
         ->and(PhoneValidator::messageFor(PhoneValidator::REASON_COUNTRY_NOT_ALLOWED))->toBe('Text messages cannot be sent to this phone number.')
-        ->and(PhoneValidator::typeName(1))->toBe('MOBILE')
-        ->and(PhoneValidator::typeName(999))->toBe('UNKNOWN');
+        ->and(PhoneValidator::typeName(PhoneNumberType::MOBILE))->toBe('MOBILE')
+        ->and(PhoneValidator::typeName(PhoneNumberType::UNKNOWN))->toBe('UNKNOWN');
 });
