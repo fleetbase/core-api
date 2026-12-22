@@ -237,6 +237,26 @@ class PublicChatChannelControllerRoute
     }
 }
 
+class InternalChatChannelControllerRoute extends PublicChatChannelControllerRoute
+{
+    public function __construct(private string $action = 'queryRecord')
+    {
+        parent::__construct($action);
+    }
+
+    public function getAction(?string $key = null): mixed
+    {
+        $action = ['controller' => ChatChannelController::class . '@' . $this->action];
+
+        return $key ? $action[$key] ?? null : $action;
+    }
+
+    public function uri(): string
+    {
+        return 'int/v1/chat-channels';
+    }
+}
+
 class ChatChannelControllerNotificationDispatcherFake implements NotificationDispatcher
 {
     public array $sent = [];
@@ -586,6 +606,8 @@ function chat_channel_controller_reflect(string $method, string $id): mixed
 
 afterEach(function () {
     session()->flush();
+    // Internal list and find responses set the wrapper key every resource shares
+    Illuminate\Http\Resources\Json\JsonResource::wrap('data');
     config([
         'api.cache.enabled'       => null,
         'database.default'        => null,
@@ -1460,4 +1482,90 @@ test('public chat channel list caps each feed and find pages through the rest', 
         ->and($oldest['feed_truncated'])->toBeFalse()
         ->and($ids($oldest))->toHaveCount(8)
         ->and($invalid->getStatusCode())->toBe(422);
+});
+
+/**
+ * An internal chat channel request, signed in as the given user (none: no session at all).
+ */
+function chat_channel_controller_internal_request(?string $userUuid, array $query = [], string $action = 'queryRecord'): Request
+{
+    // Internal lists page through fastPaginate, which the test install does not ship
+    Illuminate\Database\Eloquent\Builder::macro('fastPaginate', function (int $perPage = 15, array $columns = ['*']) {
+        return $this->limit($perPage)->get($columns);
+    });
+
+    $request = Request::create('/int/v1/chat-channels', 'GET', $query);
+    $request->setRouteResolver(fn () => new InternalChatChannelControllerRoute($action));
+    if ($userUuid) {
+        $store = new Illuminate\Session\Store('chat-channels', new Illuminate\Session\ArraySessionHandler(120));
+        $store->put(['company' => session('company'), 'user' => session('user')]);
+        $request->setLaravelSession($store);
+        $request->setUserResolver(fn () => User::query()->whereKey($userUuid)->first());
+    }
+    Container::getInstance()->instance('request', $request);
+
+    return $request;
+}
+
+/**
+ * The unread counts the channel holds, read ahead for its response, by user uuid.
+ */
+function chat_channel_controller_preloaded_counts(ChatChannel $channel): array
+{
+    return (fn () => $this->preloadedUnreadCounts)->call($channel);
+}
+
+test('internal chat channel list and find count the signed-in reader\'s unread messages up front', function () {
+    $capsule = chat_channel_controller_database();
+    session(['company' => 'company-1', 'user' => 'user-current']);
+    public_chat_channel_insert_message($capsule, 'from-active', 'participant-active', '2026-07-18 03:00:00');
+    public_chat_channel_insert_message($capsule, 'own', 'participant-current', '2026-07-18 03:01:00');
+
+    $list   = chat_channel_controller()->queryRecord(chat_channel_controller_internal_request('user-current'));
+    $single = chat_channel_controller()->queryRecord(chat_channel_controller_internal_request('user-current', ['single' => 1]));
+    $found  = chat_channel_controller()->findRecord(chat_channel_controller_internal_request('user-current', [], 'findRecord'), 'chat_current');
+
+    expect($list)->toBeInstanceOf(Illuminate\Http\Resources\Json\ResourceCollection::class)
+        ->and($list->collection->map->resource->pluck('uuid')->all())->toBe(['channel-current'])
+        ->and(chat_channel_controller_preloaded_counts($list->collection->first()->resource))->toBe(['user-current' => 1])
+        ->and($single)->toBeInstanceOf(Fleetbase\Http\Resources\ChatChannel::class)
+        ->and(chat_channel_controller_preloaded_counts($single->resource))->toBe(['user-current' => 1])
+        ->and($found)->toBeArray()
+        ->and(chat_channel_controller_preloaded_counts($found['chat_channel']->resource))->toBe(['user-current' => 1]);
+});
+
+test('internal chat channel list counts nothing ahead without a session, and find answers 404 for a channel it cannot see', function () {
+    chat_channel_controller_database();
+    session(['company' => 'company-1', 'user' => 'user-current']);
+
+    $anonymous = chat_channel_controller()->queryRecord(chat_channel_controller_internal_request(null));
+    $missing   = chat_channel_controller()->findRecord(chat_channel_controller_internal_request('user-current', [], 'findRecord'), 'chat_other');
+
+    expect($anonymous->collection)->toHaveCount(1)
+        ->and(chat_channel_controller_preloaded_counts($anonymous->collection->first()->resource))->toBe([])
+        ->and($missing->getStatusCode())->toBe(404);
+});
+
+test('unread counts are zero for channels the user takes no part in, without counting messages', function () {
+    $capsule = chat_channel_controller_database();
+    public_chat_channel_insert_message($capsule, 'unseen', 'participant-active', '2026-07-18 03:00:00');
+    $user = User::query()->whereKey('user-extra')->first();
+
+    $queries = chat_channel_controller_count_queries($capsule, function () use ($user, &$counts) {
+        $counts = ChatChannel::unreadCountsForUser($user, ['channel-current', 'channel-other-company']);
+    });
+
+    expect($counts)->toBe(['channel-current' => 0, 'channel-other-company' => 0])
+        ->and($queries)->toBe(1);
+});
+
+test('internal chat channel list of an organization without channels reads nothing ahead', function () {
+    $capsule = chat_channel_controller_database();
+    session(['company' => 'company-3', 'user' => 'user-current']);
+
+    $list    = chat_channel_controller()->queryRecord(chat_channel_controller_internal_request('user-current'));
+    $queries = chat_channel_controller_count_queries($capsule, fn () => ChatChannel::preloadForResponse([], User::query()->make(['uuid' => 'user-current'])));
+
+    expect($list->collection)->toHaveCount(0)
+        ->and($queries)->toBe(0);
 });
