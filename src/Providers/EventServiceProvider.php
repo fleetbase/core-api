@@ -24,6 +24,7 @@ class EventServiceProvider extends ServiceProvider
          * Framework Events
          */
         \Illuminate\Notifications\Events\BroadcastNotificationCreated::class => [\Fleetbase\Listeners\TriggerPublicNotificationBroadcast::class],
+        \Laravel\Sanctum\Events\TokenAuthenticated::class                    => [\Fleetbase\Listeners\RecordTokenLastUsed::class],
 
         /*
          * Webhook Events

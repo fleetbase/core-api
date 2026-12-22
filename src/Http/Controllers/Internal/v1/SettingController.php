@@ -19,6 +19,7 @@ use Fleetbase\Notifications\TestPushNotification;
 use Fleetbase\Services\OAuth\OAuthConfigRepository;
 use Fleetbase\Services\OAuth\OAuthFlowService;
 use Fleetbase\Services\SmsService;
+use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\PlatformApi;
 use Fleetbase\Support\SocketCluster\SocketClusterService;
 use Fleetbase\Support\SocketCluster\SocketSettings;
@@ -71,7 +72,16 @@ class SettingController extends Controller
      */
     public function rotatePlatformApiToken(AdminRequest $request)
     {
-        $token = PlatformApi::rotateToken();
+        $before = PlatformApi::status();
+        $token  = PlatformApi::rotateToken();
+
+        AdminAudit::record('platform_token.rotated', [
+            'subject_type' => 'token',
+            'subject_uuid' => 'platform_api',
+            'subject_name' => 'Platform API token',
+            'before'       => $before,
+            'after'        => PlatformApi::status(),
+        ]);
 
         return response()->json(array_merge(PlatformApi::status(), [
             'token' => $token,
@@ -85,7 +95,16 @@ class SettingController extends Controller
      */
     public function revokePlatformApiToken(AdminRequest $request)
     {
+        $before = PlatformApi::status();
         PlatformApi::revokeToken();
+
+        AdminAudit::record('platform_token.revoked', [
+            'subject_type' => 'token',
+            'subject_uuid' => 'platform_api',
+            'subject_name' => 'Platform API token',
+            'before'       => $before,
+            'after'        => PlatformApi::status(),
+        ]);
 
         return response()->json(PlatformApi::status());
     }
@@ -148,9 +167,11 @@ class SettingController extends Controller
         $s3     = $request->input('s3', config('filesystems.disks.s3'));
         $gcs    = static::_getGcsConfigWithIcomingRequest($request);
 
-        Setting::configureSystem('filesystem.driver', $driver);
-        Setting::configureSystem('filesystem.gcs', $gcs);
-        Setting::configureSystem('filesystem.s3', array_merge(config('filesystems.disks.s3', []), $s3));
+        AdminAudit::settings('filesystem', ['system.filesystem.driver', 'system.filesystem.gcs', 'system.filesystem.s3'], function () use ($driver, $gcs, $s3) {
+            Setting::configureSystem('filesystem.driver', $driver);
+            Setting::configureSystem('filesystem.gcs', $gcs);
+            Setting::configureSystem('filesystem.s3', array_merge(config('filesystems.disks.s3', []), $s3));
+        });
 
         // Refresh config
         $this->refreshConfigCache();
@@ -335,14 +356,17 @@ class SettingController extends Controller
         $resend             = $request->inputArray('resend');
         $microsoftGraph     = $request->inputArray('microsoftGraph');
 
-        Setting::configureSystem('mail.mailer', $mailer);
-        Setting::configureSystem('mail.from', $from);
-        Setting::configureSystem('mail.mailers.smtp', array_merge(['transport' => 'smtp'], $smtp));
-        Setting::configureSystem('mail.mailers.microsoft-graph', array_merge(['transport' => 'microsoft-graph'], $microsoftGraph));
-        Setting::configureSystem('services.mailgun', $mailgun);
-        Setting::configureSystem('services.postmark', $postmark);
-        Setting::configureSystem('services.sendgrid', $sendgrid);
-        Setting::configureSystem('services.resend', $resend);
+        $keys = ['system.mail.mailer', 'system.mail.from', 'system.mail.mailers.smtp', 'system.mail.mailers.microsoft-graph', 'system.services.mailgun', 'system.services.postmark', 'system.services.sendgrid', 'system.services.resend'];
+        AdminAudit::settings('mail', $keys, function () use ($mailer, $from, $smtp, $microsoftGraph, $mailgun, $postmark, $sendgrid, $resend) {
+            Setting::configureSystem('mail.mailer', $mailer);
+            Setting::configureSystem('mail.from', $from);
+            Setting::configureSystem('mail.mailers.smtp', array_merge(['transport' => 'smtp'], $smtp));
+            Setting::configureSystem('mail.mailers.microsoft-graph', array_merge(['transport' => 'microsoft-graph'], $microsoftGraph));
+            Setting::configureSystem('services.mailgun', $mailgun);
+            Setting::configureSystem('services.postmark', $postmark);
+            Setting::configureSystem('services.sendgrid', $sendgrid);
+            Setting::configureSystem('services.resend', $resend);
+        });
 
         // Refresh config
         $this->refreshConfigCache();
@@ -454,9 +478,11 @@ class SettingController extends Controller
         $sqs        = $request->input('sqs', config('queue.connections.sqs'));
         $beanstalkd = $request->input('beanstalkd', config('queue.connections.beanstalkd'));
 
-        Setting::configureSystem('queue.driver', $driver);
-        Setting::configureSystem('queue.sqs', array_merge(config('queue.connections.sqs'), $sqs));
-        Setting::configureSystem('queue.beanstalkd', array_merge(config('queue.connections.beanstalkd'), $beanstalkd));
+        AdminAudit::settings('queue', ['system.queue.driver', 'system.queue.sqs', 'system.queue.beanstalkd'], function () use ($driver, $sqs, $beanstalkd) {
+            Setting::configureSystem('queue.driver', $driver);
+            Setting::configureSystem('queue.sqs', array_merge(config('queue.connections.sqs'), $sqs));
+            Setting::configureSystem('queue.beanstalkd', array_merge(config('queue.connections.beanstalkd'), $beanstalkd));
+        });
 
         // Refresh config
         $this->refreshConfigCache();
@@ -552,16 +578,19 @@ class SettingController extends Controller
         $smsDefaultProvider = $request->input('sms.defaultProvider', config('sms.default_provider'));
         $smsRoutingRules    = $request->input('sms.routingRules', config('sms.routing_rules', []));
 
-        Setting::configureSystem('services.aws', array_merge(config('services.aws', []), $aws));
-        Setting::configureSystem('services.ipinfo', array_merge(config('services.ipinfo', []), $ipinfo));
-        Setting::configureSystem('services.google_maps', array_merge(config('services.google_maps', []), $googleMaps));
-        Setting::configureSystem('services.twilio', array_merge(config('services.twilio', []), $twilio));
-        Setting::configureSystem('services.sms', array_merge(config('services.sms', []), [
-            'providers' => $smsProviders,
-        ]));
-        Setting::configureSystem('sms.default_provider', $smsDefaultProvider);
-        Setting::configureSystem('sms.routing_rules', $smsRoutingRules);
-        Setting::configureSystem('services.sentry', array_merge(config('sentry', []), $sentry));
+        $keys = ['system.services.aws', 'system.services.ipinfo', 'system.services.google_maps', 'system.services.twilio', 'system.services.sms', 'system.sms.default_provider', 'system.sms.routing_rules', 'system.services.sentry'];
+        AdminAudit::settings('services', $keys, function () use ($aws, $ipinfo, $googleMaps, $twilio, $smsProviders, $smsDefaultProvider, $smsRoutingRules, $sentry) {
+            Setting::configureSystem('services.aws', array_merge(config('services.aws', []), $aws));
+            Setting::configureSystem('services.ipinfo', array_merge(config('services.ipinfo', []), $ipinfo));
+            Setting::configureSystem('services.google_maps', array_merge(config('services.google_maps', []), $googleMaps));
+            Setting::configureSystem('services.twilio', array_merge(config('services.twilio', []), $twilio));
+            Setting::configureSystem('services.sms', array_merge(config('services.sms', []), [
+                'providers' => $smsProviders,
+            ]));
+            Setting::configureSystem('sms.default_provider', $smsDefaultProvider);
+            Setting::configureSystem('sms.routing_rules', $smsRoutingRules);
+            Setting::configureSystem('services.sentry', array_merge(config('sentry', []), $sentry));
+        });
 
         // Refresh config
         $this->refreshConfigCache();
@@ -655,8 +684,10 @@ class SettingController extends Controller
         // Get credentials config array from file contents
         $firebase = static::_setupFcmConfigUsingFileId($firebase);
 
-        Setting::configureSystem('broadcasting.apn', $apn);
-        Setting::configureSystem('firebase.app', $firebase);
+        AdminAudit::settings('notification_channels', ['system.broadcasting.apn', 'system.firebase.app'], function () use ($apn, $firebase) {
+            Setting::configureSystem('broadcasting.apn', $apn);
+            Setting::configureSystem('firebase.app', $firebase);
+        });
 
         // Refresh config
         $this->refreshConfigCache();
@@ -810,21 +841,23 @@ class SettingController extends Controller
         $logoUuid     = $request->input('brand.logo_uuid');
         $defaultTheme = $request->input('brand.default_theme');
 
-        if ($defaultTheme) {
-            Setting::configure('branding.default_theme', $defaultTheme);
-        }
+        AdminAudit::settings('branding', ['branding.default_theme', 'branding.icon_uuid', 'branding.logo_uuid'], function () use ($defaultTheme, $iconUuid, $logoUuid) {
+            if ($defaultTheme) {
+                Setting::configure('branding.default_theme', $defaultTheme);
+            }
 
-        if ($iconUuid) {
-            Setting::configure('branding.icon_uuid', $iconUuid);
-        } else {
-            Setting::configure('branding.icon_uuid', null);
-        }
+            if ($iconUuid) {
+                Setting::configure('branding.icon_uuid', $iconUuid);
+            } else {
+                Setting::configure('branding.icon_uuid', null);
+            }
 
-        if ($logoUuid) {
-            Setting::configure('branding.logo_uuid', $logoUuid);
-        } else {
-            Setting::configure('branding.logo_uuid', null);
-        }
+            if ($logoUuid) {
+                Setting::configure('branding.logo_uuid', $logoUuid);
+            } else {
+                Setting::configure('branding.logo_uuid', null);
+            }
+        });
 
         $brandingSettings = Setting::getBranding();
 
@@ -1139,6 +1172,15 @@ class SettingController extends Controller
             ->withProperties(['fields' => array_keys(array_intersect_key($validated, array_flip(SocketSettings::FIELDS))), 'old' => $change['before'], 'new' => $change['after']])
             ->log('Socket settings updated');
 
+        [$before, $after] = AdminAudit::changes((array) $change['before'], (array) $change['after']);
+        AdminAudit::record('settings.socket.updated', [
+            'subject_type' => 'setting',
+            'subject_uuid' => 'socket',
+            'subject_name' => 'Socket settings',
+            'before'       => $before,
+            'after'        => $after,
+        ]);
+
         return response()->json($this->socketSettingsPayload());
     }
 
@@ -1248,7 +1290,7 @@ class SettingController extends Controller
             }
         }
 
-        $config->save($global, $providers, $secretKeys);
+        AdminAudit::settings('oauth', ['system.' . OAuthConfigRepository::SETTINGS_KEY], fn () => $config->save($global, $providers, $secretKeys));
 
         return response()->json($this->oauthConfigPayload($registry, $config, $flow));
     }

@@ -21,7 +21,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, 'dev-v*', 'release/v*']
+    branches: [main, 'feature/map-canvas', 'dev-v*', 'release/v*']
   workflow_dispatch:
 
 # A newer push to the same pull request or branch makes the running contract stale.

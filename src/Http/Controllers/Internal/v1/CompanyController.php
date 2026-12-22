@@ -17,6 +17,7 @@ use Fleetbase\Models\ExtensionInstall;
 use Fleetbase\Models\Invite;
 use Fleetbase\Models\Setting;
 use Fleetbase\Models\User;
+use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\Auth;
 use Fleetbase\Support\OrganizationAdminSummary;
 use Fleetbase\Support\TwoFactorAuth;
@@ -456,6 +457,12 @@ class CompanyController extends FleetbaseController
             'old'        => ['status' => $oldStatus],
             'attributes' => ['status' => $company->status ?: 'active'],
         ], 'updated');
+        AdminAudit::record('organization.status_changed', [
+            'subject' => $company,
+            'reason'  => $request->input('reason'),
+            'before'  => ['status' => $oldStatus ?: 'active'],
+            'after'   => ['status' => $company->status ?: 'active'],
+        ]);
 
         return response()->json(['company' => new Organization($company->refresh())]);
     }
@@ -505,6 +512,12 @@ class CompanyController extends FleetbaseController
             'old'        => ['owner_uuid' => $oldOwnerUuid],
             'attributes' => ['owner_uuid' => $newOwner->uuid],
         ], 'updated');
+        AdminAudit::record('organization.owner_transferred', [
+            'subject' => $company,
+            'reason'  => $request->input('reason'),
+            'before'  => ['owner_uuid' => $oldOwnerUuid, 'owner_name' => $oldOwnerUuid ? User::where('uuid', $oldOwnerUuid)->value('name') : null],
+            'after'   => ['owner_uuid' => $newOwner->uuid, 'owner_name' => $newOwner->name],
+        ]);
 
         return response()->json([
             'status'   => 'ok',

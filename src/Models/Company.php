@@ -126,6 +126,9 @@ class Company extends Model
         'meta'                      => Json::class,
         'trial_ends_at'             => 'datetime',
         'onboarding_completed_at'   => 'datetime',
+        'suspended_at'              => 'datetime',
+        'archived_at'               => 'datetime',
+        'purge_at'                  => 'datetime',
     ];
 
     /**

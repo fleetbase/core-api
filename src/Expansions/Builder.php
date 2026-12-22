@@ -5,8 +5,8 @@ namespace Fleetbase\Expansions;
 use Fleetbase\Build\Expansion;
 use Fleetbase\Support\Auth;
 use Fleetbase\Support\Http;
+use Fleetbase\Support\SchemaColumns;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class Builder implements Expansion
@@ -180,7 +180,7 @@ class Builder implements Expansion
                     continue;
                 }
 
-                if (Schema::hasColumn($model->getTable(), $model->getCreatedAtColumn())) {
+                if (SchemaColumns::has(null, $model->getTable(), $model->getCreatedAtColumn())) {
                     if (strtolower($sort) == 'latest') {
                         $this->latest();
                         continue;

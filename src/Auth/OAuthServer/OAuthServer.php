@@ -227,12 +227,24 @@ class OAuthServer
     }
 
     /**
-     * Whether the consent screen can be skipped: sign-in only, already approved, not forced.
+     * The scopes a plain "Continue with Fleetbase" sign-in asks for: who you are, and nothing more.
+     */
+    public const SIGN_IN_SCOPES = ['openid', 'profile', 'email'];
+
+    /**
+     * Whether the consent screen can be skipped: sign-in only, not forced, and either already
+     * approved or asked by one of Fleetbase's own apps (an official client) for sign-in scopes.
      */
     public function canSkipConsent(ValidatedAuthorization $authorization, User $user): bool
     {
         if ($authorization->requiresOrganization() || $authorization->prompts('consent')) {
             return false;
+        }
+
+        // Fleetbase's own apps, such as Gantry, sign you in without asking: they are part of
+        // Fleetbase, and only your name and email go to them. Anything more is still asked.
+        if ($authorization->client->official && empty(array_diff($authorization->scopes, self::SIGN_IN_SCOPES))) {
+            return true;
         }
 
         $grant = $this->existingGrant($user, $authorization->client, null);

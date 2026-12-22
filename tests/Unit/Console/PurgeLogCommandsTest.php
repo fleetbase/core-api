@@ -1,6 +1,7 @@
 <?php
 
 use Fleetbase\Console\Commands\PurgeActivityLogs;
+use Fleetbase\Console\Commands\PurgeAdminAuditLogs;
 use Fleetbase\Console\Commands\PurgeApiLogs;
 use Fleetbase\Console\Commands\PurgeScheduledTaskLogs;
 use Fleetbase\Console\Commands\PurgeWebhookLogs;
@@ -120,6 +121,41 @@ class PurgeScheduledTaskLogsTestCommand extends PurgeScheduledTaskLogs
     public function option($key = null)
     {
         return $key === null ? $this->options : ($this->options[$key] ?? null);
+    }
+
+    protected function runPurge(Builder $baseQuery, Model $model, ?string $diskOption = null, string $backupPath = 'backups'): int
+    {
+        $query = $baseQuery->getQuery();
+
+        $this->purges[] = [
+            'table'       => $model->getTable(),
+            'disk'        => $diskOption,
+            'backup_path' => $backupPath,
+            'wheres'      => $query->wheres ?? [],
+            'bindings'    => $query->bindings['where'] ?? [],
+        ];
+
+        return 0;
+    }
+}
+
+class PurgeAdminAuditLogsTestCommand extends PurgeAdminAuditLogs
+{
+    public array $purges = [];
+
+    public function __construct(private array $options = [])
+    {
+        parent::__construct();
+    }
+
+    public function option($key = null)
+    {
+        return $key === null ? $this->options : ($this->options[$key] ?? null);
+    }
+
+    public function info($string, $verbosity = null)
+    {
+        $this->purges[] = ['info' => $string];
     }
 
     protected function runPurge(Builder $baseQuery, Model $model, ?string $diskOption = null, string $backupPath = 'backups'): int
@@ -844,4 +880,72 @@ it('runs purge flow through model deletes when no primary key can be detected', 
         ->and(PurgeCommandNoKeyRecord::query()->pluck('name')->all())->toBe(['Keep no key'])
         ->and($command->infos)->toContain('Purge completed. Deleted: 1')
         ->and($command->warnings)->toContain('Skipping backup as --skip-backup was provided.');
+});
+
+function purge_log_retention(Capsule $capsule, array $days): void
+{
+    $schema = $capsule->getConnection('mysql')->getSchemaBuilder();
+    if (!$schema->hasTable('settings')) {
+        $schema->create('settings', function ($table) {
+            $table->increments('id');
+            $table->string('key')->unique();
+            $table->text('value')->nullable();
+        });
+    }
+
+    $capsule->getConnection('mysql')->table('settings')->insert(['key' => 'system.retention', 'value' => json_encode($days)]);
+}
+
+it('keeps what data retention says for each log when run with --retention', function () {
+    $capsule = purge_log_commands_database();
+    purge_log_retention($capsule, ['api_request_logs_days' => 10, 'api_events_days' => 20, 'webhook_request_logs_days' => 5, 'activity_days' => 90]);
+    Carbon::setTestNow(Carbon::parse('2026-07-17 12:00:00'));
+
+    $api       = new PurgeApiLogsTestCommand(['retention' => true, 'days' => 45]);
+    $webhooks  = new PurgeWebhookLogsTestCommand(['retention' => true]);
+    $activity  = new PurgeActivityLogsTestCommand(['retention' => true]);
+    $scheduled = new PurgeScheduledTaskLogsTestCommand(['retention' => true]);
+    $api->handle();
+    $webhooks->handle();
+    $activity->handle();
+    $scheduled->handle();
+
+    expect(purge_log_cutoff($api->purges[0]))->toBe('2026-07-07 12:00:00')
+        ->and(purge_log_cutoff($api->purges[1]))->toBe('2026-06-27 12:00:00')
+        ->and(purge_log_cutoff($webhooks->purges[0]))->toBe('2026-07-12 12:00:00')
+        ->and(purge_log_cutoff($activity->purges[0]))->toBe('2026-04-18 12:00:00')
+        // unset: the row's default, the value the schedule used before
+        ->and(purge_log_cutoff($scheduled->purges[0]))->toBe('2026-07-16 12:00:00');
+});
+
+it('purges API events on their own days when given --events-days', function () {
+    purge_log_commands_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-17 12:00:00'));
+
+    $command = new PurgeApiLogsTestCommand(['days' => 10, 'events-days' => 3]);
+    $command->handle();
+
+    expect(purge_log_cutoff($command->purges[0]))->toBe('2026-07-07 12:00:00')
+        ->and(purge_log_cutoff($command->purges[1]))->toBe('2026-07-14 12:00:00');
+});
+
+it('purges admin audit log entries older than the audit log retention', function () {
+    $capsule = purge_log_commands_database();
+    Carbon::setTestNow(Carbon::parse('2026-07-17 12:00:00'));
+
+    $missing = new PurgeAdminAuditLogsTestCommand(['retention' => true]);
+    $missing->handle();
+
+    (require __DIR__ . '/../../../migrations/2026_12_17_000001_create_admin_audit_logs_table.php')->up();
+    purge_log_retention($capsule, ['audit_log_days' => 400]);
+
+    $retention = new PurgeAdminAuditLogsTestCommand(['retention' => true, 'disk' => 'archive']);
+    $explicit  = new PurgeAdminAuditLogsTestCommand(['days' => 60]);
+    $retention->handle();
+    $explicit->handle();
+
+    expect($missing->purges)->toBe([['info' => 'No admin audit log table: nothing to purge.']])
+        ->and($retention->purges[0])->toMatchArray(['table' => 'admin_audit_logs', 'disk' => 'archive', 'backup_path' => 'backups/admin-audit-logs'])
+        ->and(purge_log_cutoff($retention->purges[0]))->toBe('2025-06-12 12:00:00')
+        ->and(purge_log_cutoff($explicit->purges[0]))->toBe('2026-05-18 12:00:00');
 });

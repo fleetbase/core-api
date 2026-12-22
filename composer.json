@@ -69,6 +69,7 @@
     },
     "require-dev": {
         "cknow/laravel-money": "^8.0",
+        "dragonmantank/cron-expression": "^3.3",
         "friendsofphp/php-cs-fixer": "3.82.2",
         "illuminate/translation": "^12.69|^13.0",
         "illuminate/validation": "^12.69|^13.0",

@@ -14,7 +14,6 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\ServiceProvider;
-use Spatie\ScheduleMonitor\Models\MonitoredScheduledTaskLogItem;
 
 /**
  * CoreServiceProvider.
@@ -59,6 +58,8 @@ class CoreServiceProvider extends ServiceProvider
             \Illuminate\Session\Middleware\StartSession::class,
             'auth:sanctum',
             \Fleetbase\Http\Middleware\SetupFleetbaseSession::class,
+            // Suspended accounts (403) and impersonation tokens (expiry, read-only, tagging).
+            \Fleetbase\Http\Middleware\GuardImpersonation::class,
             \Fleetbase\Http\Middleware\AuthorizationGuard::class,
             \Fleetbase\Http\Middleware\TrackPresence::class,
             \Fleetbase\Http\Middleware\ValidateETag::class,
@@ -92,6 +93,30 @@ class CoreServiceProvider extends ServiceProvider
     ];
 
     /**
+     * Admin console capabilities core's moderation routes provide (PR B).
+     *
+     * @var array<int, string>
+     */
+    public const ADMIN_MODERATION_CAPABILITIES = [
+        'org_moderation', 'org_archive', 'org_limits', 'org_update',
+        'user_directory', 'user_moderation', 'user_sessions', 'user_two_fa_reset', 'user_admin_grant',
+        'user_password_reset', 'user_verify', 'user_activity', 'impersonation',
+    ];
+
+    /**
+     * Route middleware aliases registered with the service provider.
+     *
+     * - `admin.confirmed`: the route needs a live 2FA re-confirm token in `X-Admin-Confirm` (428 otherwise)
+     * - `admin.two_fa`: system admins past their 2FA grace period get 403 `admin_two_fa_required`
+     *
+     * @var array<string, class-string>
+     */
+    public $middlewareAliases = [
+        'admin.confirmed' => \Fleetbase\Http\Middleware\RequireAdminConfirmation::class,
+        'admin.two_fa'    => \Fleetbase\Http\Middleware\EnforceAdminTwoFa::class,
+    ];
+
+    /**
      * The console commands registered with the service provider.
      *
      * @var array
@@ -113,6 +138,9 @@ class CoreServiceProvider extends ServiceProvider
         \Fleetbase\Console\Commands\PurgeWebhookLogs::class,
         \Fleetbase\Console\Commands\PurgeActivityLogs::class,
         \Fleetbase\Console\Commands\PurgeScheduledTaskLogs::class,
+        \Fleetbase\Console\Commands\PurgeAdminAuditLogs::class,
+        \Fleetbase\Console\Commands\PurgeArchivedOrganizations::class,
+        \Fleetbase\Console\Commands\ExpireAdminAccess::class,
         \Fleetbase\Console\Commands\PurgeOrphanedModelRecords::class,
         \Fleetbase\Console\Commands\DeleteUser::class,
         \Fleetbase\Console\Commands\CreateFirstAdmin::class,
@@ -241,11 +269,19 @@ class CoreServiceProvider extends ServiceProvider
         $this->registerCommands();
         $this->scheduleCommands(function ($schedule) {
             $schedule->command('cache:prune-stale-tags')->hourly();
-            $schedule->command('model:prune', ['--model' => MonitoredScheduledTaskLogItem::class])->twiceDaily(1, 13);
-            $schedule->command('purge:api-logs --force --no-interaction --days 2 --keep-backups=30')->twiceDaily(1, 13);
-            $schedule->command('purge:webhook-logs --force --no-interaction --days 2 --keep-backups=30')->twiceDaily(1, 13);
-            $schedule->command('purge:activity-logs --force --no-interaction --days 2 --keep-backups=30')->twiceDaily(1, 13);
-            $schedule->command('purge:scheduled-task-logs --force --no-interaction --days 1 --keep-backups=30')->twiceDaily(1, 13);
+            // Log purges keep what Admin → Data retention says (Fleetbase\Support\AdminRetention):
+            // `--retention` makes each command read its row's days when it runs, so the schedule
+            // itself never reads settings. The defaults are the values these used before.
+            $schedule->command('purge:api-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
+            $schedule->command('purge:webhook-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
+            $schedule->command('purge:activity-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
+            $schedule->command('purge:scheduled-task-logs --force --no-interaction --retention --keep-backups=30')->twiceDaily(1, 13);
+            $schedule->command('purge:admin-audit-logs --force --no-interaction --retention --keep-backups=30')->dailyAt('02:30');
+            // Archived organizations: the owner is emailed 7 days before, then the data is backed
+            // up and deleted once purge_at (archived_at + the archived_organizations retention) passes.
+            $schedule->command('purge:archived-organizations --force --no-interaction')->dailyAt('03:00')->withoutOverlapping();
+            // Admin grants past their expiry and impersonations past theirs are closed and logged.
+            $schedule->command('admin:expire-access')->hourly()->withoutOverlapping();
             // Expired OAuth state/handoff/registration-intent rows. Hourly because these
             // are high-churn and short-lived; the model keeps a day's grace past expiry so a
             // support investigation can still tell an expired token from one that never existed.
@@ -267,11 +303,13 @@ class CoreServiceProvider extends ServiceProvider
             \Fleetbase\Support\DatabaseBackupSettings::schedule($schedule);
         });
         $this->registerObservers();
+        $this->registerAdminModeration();
         $this->registerMigrationCompatibility();
         $this->registerExpansionsFrom();
         $this->registerTransformers();
         $this->registerTransformersFrom();
         $this->registerMiddleware();
+        $this->registerAdminOperations();
         $this->registerNotifications();
         \Fleetbase\Auth\OAuthServer\OAuthScopes::registerDefaults();
         $this->loadRoutesFrom(__DIR__ . '/../routes.php');
@@ -485,6 +523,10 @@ class CoreServiceProvider extends ServiceProvider
             }
         }
 
+        foreach ($this->middlewareAliases as $alias => $middleware) {
+            $this->app->router->aliasMiddleware($alias, $middleware);
+        }
+
         foreach ($this->middleware as $group => $middlewares) {
             foreach ($middlewares as $middleware) {
                 $this->app->router->pushMiddlewareToGroup($group, $middleware);
@@ -493,8 +535,67 @@ class CoreServiceProvider extends ServiceProvider
     }
 
     /**
+     * System admin operations (Admin → Health, Jobs, Scheduled tasks, Database backups):
+     * their capability keys, the queue worker heartbeat, and the restore endpoints that
+     * must answer while a restore holds the app in maintenance mode.
+     */
+    public function registerAdminOperations(): void
+    {
+        \Fleetbase\Support\AdminCapabilities::register(['health', 'jobs', 'schedule_run', 'backup_download', 'backup_verify']);
+        \Fleetbase\Support\AdminCapabilities::register('backup_restore', function () {
+            return filter_var(config('database-backups.restore_enabled', true), FILTER_VALIDATE_BOOLEAN)
+                && (new \Fleetbase\Support\MaintenanceMode())->available();
+        });
+
+        if ($this->app->bound('events')) {
+            $events = $this->app['events'];
+            $events->listen(\Illuminate\Queue\Events\Looping::class, function ($event) {
+                \Fleetbase\Support\QueueHeartbeat::beat($event->connectionName ?? null, $event->queue ?? null);
+            });
+            $events->listen(\Illuminate\Queue\Events\JobProcessed::class, function ($event) {
+                \Fleetbase\Support\QueueHeartbeat::beat($event->connectionName ?? null, $event->job?->getQueue());
+            });
+        }
+
+        $maintenance = \Illuminate\Foundation\Http\Middleware\PreventRequestsDuringMaintenance::class;
+        if (class_exists($maintenance) && method_exists($maintenance, 'except')) {
+            $maintenance::except(\Fleetbase\Support\MaintenanceMode::reachablePaths());
+        }
+    }
+
+    /**
      * Register the model observers defined by the service provider.
      */
+    /**
+     * System admin moderation (organizations, users, impersonation): its capability keys, and
+     * activity log entries written during an impersonation carry the impersonation's uuid.
+     */
+    public function registerAdminModeration(): void
+    {
+        \Fleetbase\Support\AdminCapabilities::register(static::ADMIN_MODERATION_CAPABILITIES);
+
+        $models = array_unique(array_filter([
+            config('activitylog.activity_model'),
+            \Spatie\Activitylog\Models\Activity::class,
+            \Fleetbase\Models\Activity::class,
+        ], fn ($class) => is_string($class) && class_exists($class)));
+
+        foreach ($models as $model) {
+            $model::creating(function ($activity) {
+                try {
+                    $impersonation = request()->attributes->get(\Fleetbase\Support\AdminAudit::IMPERSONATION_ATTRIBUTE);
+                } catch (\Throwable $e) {
+                    return;
+                }
+
+                if ($impersonation) {
+                    $properties           = collect($activity->properties ?? []);
+                    $activity->properties = $properties->put('impersonation_uuid', $impersonation);
+                }
+            });
+        }
+    }
+
     public function registerObservers(): void
     {
         foreach ($this->observers as $model => $observer) {

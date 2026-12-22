@@ -139,6 +139,9 @@ namespace {
                     $router->post('create-organization', [$authControllerClass, 'createOrganization']);
                     $router->get('session', [$authControllerClass, 'session']);
                     $router->get('organizations', [$authControllerClass, 'getUserOrganizations']);
+                    $router->get('invitations', [$authControllerClass, 'getInvitations']);
+                    $router->post('invitations/find', [$authControllerClass, 'findInvitation']);
+                    $router->delete('invitations/{id}', [$authControllerClass, 'declineInvitation']);
                     $router->get('services', [$authControllerClass, 'services']);
 
                     if (is_callable($registerProtectedFn)) {
@@ -465,5 +468,72 @@ namespace {
                 ->and($route['action'])->toBe($controller . '@' . $action)
                 ->and($route['middleware'])->toContain('fleetbase.protected');
         }
+    });
+
+    test('route file exposes workspace tabs and dock role defaults as protected routes', function () {
+        $routes = routes_contract_rows(routes_contract_router());
+
+        $expected = [
+            ['GET', 'int/v1/workspaces', 'WorkspaceController@index'],
+            ['POST', 'int/v1/workspaces', 'WorkspaceController@store'],
+            ['GET', 'int/v1/workspaces/{id}', 'WorkspaceController@show'],
+            ['PATCH', 'int/v1/workspaces/{id}', 'WorkspaceController@update'],
+            ['PUT', 'int/v1/workspaces/{id}', 'WorkspaceController@update'],
+            ['DELETE', 'int/v1/workspaces/{id}', 'WorkspaceController@destroy'],
+            ['PUT', 'int/v1/workspaces/{id}/tabs', 'WorkspaceController@replaceTabs'],
+            ['PATCH', 'int/v1/workspaces/{id}/activate', 'WorkspaceController@activate'],
+            ['GET', 'int/v1/dock-defaults', 'DockRoleDefaultController@index'],
+            ['GET', 'int/v1/dock-defaults/{role}', 'DockRoleDefaultController@show'],
+            ['PUT', 'int/v1/dock-defaults/{role}', 'DockRoleDefaultController@update'],
+            ['DELETE', 'int/v1/dock-defaults/{role}', 'DockRoleDefaultController@destroy'],
+        ];
+
+        foreach ($expected as [$method, $uri, $action]) {
+            $route = routes_contract_find($routes, $method, $uri);
+
+            expect($route)->not->toBeNull()
+                ->and($route['action'])->toBe('Fleetbase\\Http\\Controllers\\Internal\\v1\\' . $action)
+                ->and($route['middleware'])->toContain('fleetbase.protected');
+        }
+    });
+
+    test('route file exposes system admin operations to system admins, with re-confirm on destructive routes', function () {
+        $routes = routes_contract_rows(routes_contract_router());
+
+        $expected = [
+            ['GET', 'int/v1/admin/health', 'AdminHealthController@index', false],
+            ['GET', 'int/v1/admin/jobs/queues', 'AdminJobController@queues', false],
+            ['GET', 'int/v1/admin/jobs/failed', 'AdminJobController@failed', false],
+            ['POST', 'int/v1/admin/jobs/failed/retry', 'AdminJobController@retry', false],
+            ['POST', 'int/v1/admin/jobs/failed/flush', 'AdminJobController@flush', true],
+            ['GET', 'int/v1/admin/jobs/failed/{uuid}', 'AdminJobController@show', false],
+            ['DELETE', 'int/v1/admin/jobs/failed/{uuid}', 'AdminJobController@destroy', false],
+            ['POST', 'int/v1/schedule-monitor/{id}/run', 'ScheduleMonitorController@run', false],
+            ['GET', 'int/v1/database-backups/runs/{id}/download', 'DatabaseBackupController@download', false],
+            ['POST', 'int/v1/database-backups/runs/{id}/verify', 'DatabaseBackupController@verify', false],
+            ['GET', 'int/v1/database-backups/restores', 'DatabaseRestoreController@index', false],
+            ['POST', 'int/v1/database-backups/restores', 'DatabaseRestoreController@store', true],
+            ['GET', 'int/v1/database-backups/restores/{id}', 'DatabaseRestoreController@show', false],
+            ['POST', 'int/v1/database-backups/restores/{id}/maintenance-off', 'DatabaseRestoreController@maintenanceOff', true],
+        ];
+
+        foreach ($expected as [$method, $uri, $action, $confirmed]) {
+            $route = routes_contract_find($routes, $method, $uri);
+
+            expect($route)->not->toBeNull()
+                ->and($route['action'])->toBe('Fleetbase\\Http\\Controllers\\Internal\\v1\\' . $action)
+                ->and($route['middleware'])->toContain('fleetbase.protected', Fleetbase\Http\Middleware\AdminGuard::class, 'admin.two_fa');
+
+            if ($confirmed) {
+                expect($route['middleware'])->toContain('admin.confirmed');
+            } else {
+                expect($route['middleware'])->not->toContain('admin.confirmed');
+            }
+        }
+
+        $file = routes_contract_find($routes, 'GET', 'int/v1/database-backups/runs/{id}/file');
+        expect($file['action'])->toBe('Fleetbase\\Http\\Controllers\\Internal\\v1\\DatabaseBackupController@file')
+            ->and($file['middleware'])->not->toContain('fleetbase.protected')
+            ->and($file['middleware'])->toContain(ThrottleRequests::class);
     });
 }

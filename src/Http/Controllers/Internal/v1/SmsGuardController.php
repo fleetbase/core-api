@@ -6,6 +6,7 @@ use Fleetbase\Http\Controllers\Controller;
 use Fleetbase\Http\Requests\AdminRequest;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\SmsSend;
+use Fleetbase\Support\AdminAudit;
 use Fleetbase\Support\Sms\SmsBreaker;
 use Fleetbase\Support\Sms\SmsGuard;
 use Fleetbase\Support\Sms\SmsLedger;
@@ -93,7 +94,11 @@ class SmsGuardController extends Controller
         $validated['overrides']    = array_values($validated['overrides'] ?? []);
         $validated['alert_emails'] = array_values($validated['alert_emails'] ?? []);
 
-        return response()->json($this->settingsPayload(SmsPolicy::update($validated)));
+        $before   = SmsPolicy::settings();
+        $settings = SmsPolicy::update($validated);
+        $this->audit('sms_guard.updated', $before, $settings);
+
+        return response()->json($this->settingsPayload($settings));
     }
 
     /**
@@ -101,7 +106,11 @@ class SmsGuardController extends Controller
      */
     public function resetSettings(AdminRequest $request): JsonResponse
     {
-        return response()->json($this->settingsPayload(SmsPolicy::reset()));
+        $before   = SmsPolicy::settings();
+        $settings = SmsPolicy::reset();
+        $this->audit('sms_guard.reset', $before, $settings);
+
+        return response()->json($this->settingsPayload($settings));
     }
 
     /**
@@ -136,6 +145,15 @@ class SmsGuardController extends Controller
             SmsBreaker::companyUuidFromScope($scope)
         );
 
+        AdminAudit::record('sms_guard.paused', [
+            'subject_type' => 'sms_scope',
+            'subject_uuid' => $scope,
+            'subject_name' => $scope,
+            'company'      => SmsBreaker::companyUuidFromScope($scope),
+            'reason'       => $validated['reason'] ?? null,
+            'after'        => ['scope' => $scope, 'minutes' => isset($validated['minutes']) ? (int) $validated['minutes'] : null],
+        ]);
+
         return response()->json(['pauses' => $this->pausesPayload()]);
     }
 
@@ -150,6 +168,13 @@ class SmsGuardController extends Controller
         }
 
         SmsGuard::make()->breaker()->unpause($resolved);
+
+        AdminAudit::record('sms_guard.unpaused', [
+            'subject_type' => 'sms_scope',
+            'subject_uuid' => $resolved,
+            'subject_name' => $resolved,
+            'company'      => SmsBreaker::companyUuidFromScope($resolved),
+        ]);
 
         return response()->json(['pauses' => $this->pausesPayload()]);
     }
@@ -296,5 +321,21 @@ class SmsGuardController extends Controller
                 'until_iso'    => $pause['until'] ? Carbon::createFromTimestamp($pause['until'])->toIso8601String() : null,
             ]);
         })->values()->all();
+    }
+
+    /**
+     * Record a change to the SMS guard policy in the admin audit log.
+     */
+    protected function audit(string $action, array $before, array $after): void
+    {
+        [$before, $after] = AdminAudit::changes($before, $after);
+
+        AdminAudit::record($action, [
+            'subject_type' => 'setting',
+            'subject_uuid' => 'sms_guard',
+            'subject_name' => 'SMS guard',
+            'before'       => $before,
+            'after'        => $after,
+        ]);
     }
 }

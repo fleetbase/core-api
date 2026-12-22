@@ -607,9 +607,43 @@ namespace {
 
                 return true;
             }
+
+            // Settings and permission writes advance version counters (EnvironmentMapper, PermissionIndex).
+            public function add(string $key, mixed $value, mixed $ttl = null): bool
+            {
+                if (array_key_exists($key, $this->values)) {
+                    return false;
+                }
+                $this->values[$key] = $value;
+
+                return true;
+            }
+
+            public function increment(string $key, int $value = 1): int|bool
+            {
+                if (!array_key_exists($key, $this->values)) {
+                    return false;
+                }
+
+                return $this->values[$key] = (int) $this->values[$key] + $value;
+            }
         });
 
+        // Per-worker memos would otherwise carry one test's database into the next: each
+        // test builds its own tables and permissions.
+        Fleetbase\Support\PermissionIndex::flush();
+        Fleetbase\Support\SchemaColumns::flush();
+        reset_setting_table_check();
+
         return $container;
+    }
+
+    /** Forget Setting's per-worker "the settings table exists" memo, as a fresh worker would. */
+    function reset_setting_table_check(): void
+    {
+        Closure::bind(static function (): void {
+            static::$settingsTableExists = [];
+        }, null, Fleetbase\Models\Setting::class)();
     }
 
     if (!function_exists('response')) {

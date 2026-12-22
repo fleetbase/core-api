@@ -18,6 +18,7 @@ use Fleetbase\Http\Requests\Internal\ResendUserInvite;
 use Fleetbase\Http\Requests\Internal\UpdatePasswordRequest;
 use Fleetbase\Http\Requests\Internal\ValidatePasswordRequest;
 use Fleetbase\Http\Requests\UpdateUserRequest;
+use Fleetbase\Http\Resources\OrganizationInvitation;
 use Fleetbase\Models\Company;
 use Fleetbase\Models\CompanyUser;
 use Fleetbase\Models\Invite;
@@ -33,6 +34,7 @@ use Fleetbase\Notifications\UserEmailChange;
 use Fleetbase\Notifications\UserInvited;
 use Fleetbase\Services\SmsService;
 use Fleetbase\Services\UserCacheService;
+use Fleetbase\Support\AdminSecurityPolicy;
 use Fleetbase\Support\Auth;
 use Fleetbase\Support\NotificationRegistry;
 use Fleetbase\Support\TwoFactorAuth;
@@ -686,15 +688,28 @@ class UserController extends FleetbaseController
             return response()->error('No user session found', 401);
         }
 
+        // A system admin's 2FA standing under the security policy. Never cached with the user:
+        // it changes with settings, not with the user row.
+        $adminTwoFa = $user instanceof User ? AdminSecurityPolicy::twoFaStatus($user) : null;
+
         // Check if caching is enabled
         if (!UserCacheService::isEnabled()) {
+            if ($adminTwoFa === null) {
+                return response()->json([
+                    'user' => new $this->resource($user),
+                ]);
+            }
+
             return response()->json([
-                'user' => new $this->resource($user),
+                'user' => array_merge((new $this->resource($user))->resolve($request), ['admin_two_fa' => $adminTwoFa]),
             ]);
         }
 
         // Generate ETag for cache validation
         $etag = UserCacheService::generateETag($user);
+        if ($adminTwoFa !== null) {
+            $etag = '"' . trim($etag, '"') . '-2fa-' . substr(sha1(json_encode($adminTwoFa)), 0, 12) . '"';
+        }
 
         // Try to get from server cache
         $companyId  = session('company');
@@ -702,6 +717,10 @@ class UserController extends FleetbaseController
 
         if ($cachedData) {
             // Return cached data with cache headers
+            if ($adminTwoFa !== null) {
+                $cachedData['admin_two_fa'] = $adminTwoFa;
+            }
+
             return response()->json(['user' => $cachedData])
                 ->setEtag($etag)
                 ->setLastModified($user->updated_at)
@@ -719,6 +738,10 @@ class UserController extends FleetbaseController
 
         // Store in cache
         UserCacheService::put($user, $companyId, $userArray);
+
+        if ($adminTwoFa !== null) {
+            $userArray['admin_two_fa'] = $adminTwoFa;
+        }
 
         // Return with cache headers
         return response()->json(['user' => $userArray])
@@ -1199,6 +1222,20 @@ class UserController extends FleetbaseController
             'token'          => $token->plainTextToken,
             'needs_password' => $needsPassword,
         ]);
+    }
+
+    /**
+     * What the page an invitation email opens says: who invited the reader, and to what.
+     * The address does not contain the code, which is still needed to accept.
+     */
+    public function showCompanyInvite(string $uri)
+    {
+        $invite = Invite::where(['uri' => $uri, 'reason' => 'join_company'])->with(['subject', 'createdBy'])->first();
+        if (!$invite?->subject) {
+            return response()->error('This invitation has ended.', 404, ['code' => 'invitation_not_found']);
+        }
+
+        return response()->json(Arr::only((new OrganizationInvitation($invite))->resolve(), ['organization', 'role', 'invited_by']));
     }
 
     protected function findCompanyInvite(string $code): ?Invite

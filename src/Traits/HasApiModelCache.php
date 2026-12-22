@@ -3,6 +3,7 @@
 namespace Fleetbase\Traits;
 
 use Fleetbase\Support\ApiModelCache;
+use Fleetbase\Support\Auth;
 use Fleetbase\Support\Utils;
 use Illuminate\Http\Request;
 
@@ -21,6 +22,12 @@ trait HasApiModelCache
      */
     public static function bootHasApiModelCache()
     {
+        // HasApiModelBehavior registers the same hooks; a model using both traits
+        // invalidates once per write, through invalidateApiCacheOnChange()
+        if (in_array(HasApiModelBehavior::class, class_uses_recursive(static::class), true)) {
+            return;
+        }
+
         // Invalidate cache when model is created
         static::created(function ($model) {
             $model->invalidateApiCache();
@@ -51,6 +58,14 @@ trait HasApiModelCache
     {
         // Note: Caching checks are now handled in queryFromRequest()
         // This method is called automatically when HasApiModelCache trait is present
+
+        // Authorization directives narrow the query to what this user may see, often by
+        // who the user is (`session.driver`, the customer's own orders). The list key
+        // knows the company but not the user, so a narrowed list must never be cached:
+        // one user's rows would be served to another, and an admin's full list to them.
+        if (Auth::getDirectivesFromRequest($request)->isNotEmpty()) {
+            return $this->queryFromRequestWithoutCache($request, $queryCallback);
+        }
 
         // Generate additional params from query callback
         $additionalParams = [];

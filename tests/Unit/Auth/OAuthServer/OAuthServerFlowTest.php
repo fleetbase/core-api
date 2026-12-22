@@ -108,8 +108,8 @@ describe('the full flow', function () {
             ->and(OAuthGrant::where('user_uuid', 'user-member')->first()->company_uuid)->toBeNull();
     });
 
-    it('skips the consent screen only for a sign-in the user already approved', function () {
-        [$client] = oauth_test_client();
+    it("skips the consent screen for another company's app only for a sign-in the user already approved", function () {
+        [$client] = oauth_test_client(['official' => false]);
         $server   = oauth_test_server();
         $user     = User::where('uuid', 'user-member')->first();
         $signIn   = fn (array $overrides = []) => $server->validateAuthorizationRequest(oauth_test_params($client, oauth_test_verifier(), array_merge(['scope' => 'openid email'], $overrides)));
@@ -122,6 +122,18 @@ describe('the full flow', function () {
             ->and($server->canSkipConsent($signIn(['prompt' => 'consent']), $user))->toBeFalse()
             ->and($server->canSkipConsent($signIn(['scope' => 'openid email profile']), $user))->toBeFalse()
             ->and($server->canSkipConsent($signIn(['scope' => 'openid organization:read']), $user))->toBeFalse();
+    });
+
+    it("skips the consent screen for Fleetbase's own apps when they only sign you in", function () {
+        [$client] = oauth_test_client(['official' => true]);
+        $server   = oauth_test_server();
+        $user     = User::where('uuid', 'user-member')->first();
+        $ask      = fn (array $overrides = []) => $server->validateAuthorizationRequest(oauth_test_params($client, oauth_test_verifier(), $overrides));
+
+        expect($server->canSkipConsent($ask(['scope' => 'openid profile email']), $user))->toBeTrue()
+            ->and($server->canSkipConsent($ask(['scope' => 'openid email']), $user))->toBeTrue()
+            ->and($server->canSkipConsent($ask(['scope' => 'openid profile email', 'prompt' => 'consent']), $user))->toBeFalse()
+            ->and($server->canSkipConsent($ask(['scope' => 'openid organization:read']), $user))->toBeFalse();
     });
 });
 

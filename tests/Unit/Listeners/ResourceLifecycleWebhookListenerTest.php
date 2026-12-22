@@ -912,4 +912,45 @@ namespace {
 
         expect((new SendResourceLifecycleWebhook())->getHumanReadableEventDescription($event))->toBe('order was deleted by Ron Tester');
     });
+    test('resource lifecycle webhook listener logs the event but pauses webhooks of a suspended organization', function () {
+        [$capsule, $bus] = resource_lifecycle_webhook_listener_database();
+        $capsule->getConnection('mysql')->getSchemaBuilder()->create('companies', function ($table) {
+            $table->string('uuid')->primary();
+            $table->string('status')->nullable();
+            $table->softDeletes();
+        });
+        $capsule->getConnection('mysql')->table('companies')->insert(['uuid' => 'company-uuid', 'status' => 'suspended']);
+
+        $record = new FleetbaseModel();
+        $record->setRawAttributes(['uuid' => 'record-uuid', 'public_id' => 'order_1234567', 'company_uuid' => 'company-uuid', 'status' => 'dispatched'], true);
+
+        $event = ResourceLifecycleWebhookListenerEvent::fake([
+            'modelName'           => 'order',
+            'modelClassNamespace' => FleetbaseModel::class,
+            'modelClassName'      => 'Order',
+            'modelHumanName'      => 'order',
+            'modelRecordName'     => 'Order 1001',
+            'modelUuid'           => 'record-uuid',
+            'namespace'           => '\\Fleetbase',
+            'version'             => 1,
+            'eventName'           => 'updated',
+            'sentAt'              => '2026-07-18 15:25:00',
+            'eventId'             => 'event_suspended',
+            'apiVersion'          => 'v1',
+            'requestMethod'       => 'PATCH',
+            'apiCredential'       => 'internal-console',
+            'apiSecret'           => 'top-secret',
+            'apiKey'              => 'flb_live_key',
+            'apiEnvironment'      => 'live',
+            'isSandbox'           => false,
+            'data'                => [],
+            'userSession'         => 'user-uuid',
+            'companySession'      => 'company-uuid',
+        ], $record, new ResourceLifecycleWebhookListenerResource($record));
+
+        (new SendResourceLifecycleWebhook())->handle($event);
+
+        expect($capsule->getConnection('mysql')->table('api_events')->count())->toBe(1)
+            ->and($bus->jobs)->toBe([]);
+    });
 }

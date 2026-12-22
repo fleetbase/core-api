@@ -203,6 +203,7 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                             ['prefix' => 'users', 'middleware' => [Fleetbase\Http\Middleware\ThrottleRequests::class]],
                             function ($router) {
                                 $router->post('accept-company-invite', 'UserController@acceptCompanyInvite');
+                                $router->get('company-invite/{uri}', 'UserController@showCompanyInvite');
                             }
                         );
                         $router->group(
@@ -225,6 +226,10 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                         // the socket server learns the effective settings, including the switch.
                         $router->get('socket/config', [Fleetbase\Http\Controllers\SocketAuthController::class, 'config'])
                             ->middleware(Fleetbase\Http\Middleware\VerifySocketSignature::class . ':' . Fleetbase\Http\Middleware\VerifySocketSignature::KEY_ONLY);
+                        // A backup file behind a short-lived signed link from
+                        // database-backups/runs/{id}/download: the signature is the authorization.
+                        $router->get('database-backups/runs/{id}/file', 'DatabaseBackupController@file')
+                            ->middleware(Fleetbase\Http\Middleware\ThrottleRequests::class);
                         $router->group(
                             ['prefix' => 'two-fa', 'middleware' => [Fleetbase\Http\Middleware\ThrottleRequests::class]],
                             function ($router) {
@@ -243,6 +248,22 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                 // App Review access for whatever an extension registered (stores, Navigator, ...).
                                 $router->get('review-access/{type}/{id}', 'ReviewAccessController@show');
                                 $router->put('review-access/{type}/{id}', 'ReviewAccessController@update');
+                                // Canvas shell: the user's workspace tabs, and the dock's defaults per role.
+                                $router->group(['prefix' => 'workspaces'], function ($router) {
+                                    $router->get('/', 'WorkspaceController@index');
+                                    $router->post('/', 'WorkspaceController@store');
+                                    $router->get('{id}', 'WorkspaceController@show');
+                                    $router->match(['PATCH', 'PUT'], '{id}', 'WorkspaceController@update');
+                                    $router->delete('{id}', 'WorkspaceController@destroy');
+                                    $router->put('{id}/tabs', 'WorkspaceController@replaceTabs');
+                                    $router->patch('{id}/activate', 'WorkspaceController@activate');
+                                });
+                                $router->group(['prefix' => 'dock-defaults'], function ($router) {
+                                    $router->get('/', 'DockRoleDefaultController@index');
+                                    $router->get('{role}', 'DockRoleDefaultController@show');
+                                    $router->put('{role}', 'DockRoleDefaultController@update');
+                                    $router->delete('{role}', 'DockRoleDefaultController@destroy');
+                                });
                                 // "Continue with Fleetbase": the console's consent screen, Connected apps,
                                 // and Admin → OAuth Apps (AdminRequest checks for a system admin).
                                 $router->group(['prefix' => 'oauth-server'], function ($router) {
@@ -341,6 +362,79 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                     $router->post('test-notification-channels-config', $controller('testNotificationChannelsConfig'));
                                 }
                                 );
+                                // System admin (system admins only: AdminGuard answers 403 to anyone else,
+                                // and admin.two_fa answers 403 admin_two_fa_required once an admin's grace
+                                // period under the security policy has passed without 2FA). Destructive
+                                // routes added here also take the `admin.confirmed` middleware.
+                                $router->group(
+                                    ['prefix' => 'admin', 'middleware' => [Fleetbase\Http\Middleware\AdminGuard::class, 'admin.two_fa']],
+                                    function ($router) {
+                                        $router->get('capabilities', 'AdminCapabilityController@index');
+                                        $router->get('audit-logs', 'AdminAuditLogController@index');
+                                        $router->get('audit-logs/export', 'AdminAuditLogController@export');
+                                        $router->get('audit-logs/{id}', 'AdminAuditLogController@show');
+                                        $router->post('confirm/challenge', 'AdminConfirmController@challenge')->middleware(Illuminate\Routing\Middleware\ThrottleRequests::class . ':10,1,admin-confirm-challenge');
+                                        $router->post('confirm', 'AdminConfirmController@confirm')->middleware(Illuminate\Routing\Middleware\ThrottleRequests::class . ':10,1,admin-confirm');
+                                        $router->get('security-policy', 'AdminSecurityPolicyController@show');
+                                        $router->put('security-policy', 'AdminSecurityPolicyController@update');
+                                        $router->get('retention', 'AdminRetentionController@index');
+                                        $router->put('retention', 'AdminRetentionController@update');
+                                        // Moderation: organizations, users, impersonation.
+                                        $router->get('organizations', 'AdminOrganizationController@index');
+                                        $router->get('organizations/{id}', 'AdminOrganizationController@show');
+                                        $router->patch('organizations/{id}', 'AdminOrganizationController@update');
+                                        $router->get('organizations/{id}/impact', 'AdminOrganizationController@impact');
+                                        $router->post('organizations/{id}/suspend', 'AdminOrganizationController@suspend')->middleware('admin.confirmed');
+                                        $router->post('organizations/{id}/unsuspend', 'AdminOrganizationController@unsuspend')->middleware('admin.confirmed');
+                                        $router->post('organizations/{id}/archive', 'AdminOrganizationController@archive')->middleware('admin.confirmed');
+                                        $router->post('organizations/{id}/restore', 'AdminOrganizationController@restore')->middleware('admin.confirmed');
+                                        $router->post('organizations/{id}/cancel-deletion', 'AdminOrganizationController@cancelDeletion');
+                                        $router->get('organizations/{id}/limits', 'AdminOrganizationController@limits');
+                                        $router->put('organizations/{id}/limits', 'AdminOrganizationController@updateLimits')->middleware('admin.confirmed');
+                                        $router->get('users', 'AdminUserController@index');
+                                        $router->get('users/{id}', 'AdminUserController@show');
+                                        $router->get('users/{id}/sessions', 'AdminUserController@sessions');
+                                        $router->post('users/{id}/sessions/revoke', 'AdminUserController@revokeSessions')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/suspend', 'AdminUserController@suspend')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/unsuspend', 'AdminUserController@unsuspend')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/two-fa/reset', 'AdminUserController@resetTwoFa')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/admin/grant', 'AdminUserController@grantAdmin')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/admin/revoke', 'AdminUserController@revokeAdmin')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/password/reset', 'AdminUserController@resetPassword')->middleware('admin.confirmed');
+                                        $router->post('users/{id}/verify', 'AdminUserController@verify');
+                                        $router->get('users/{id}/activity', 'AdminUserController@activity');
+                                        $router->post('users/{id}/organizations', 'AdminUserController@addOrganization');
+                                        $router->post('impersonations', 'AdminImpersonationController@store')->middleware('admin.confirmed');
+                                    }
+                                );
+                                // The running impersonation, read and ended with the impersonation token itself
+                                // (the impersonated user is no admin, so these stay outside AdminGuard), or with
+                                // the admin's own token.
+                                $router->get('admin/impersonations/current', 'AdminImpersonationController@current');
+                                $router->delete('admin/impersonations/current', 'AdminImpersonationController@destroy');
+                                // System admin operations: health, queues and failed jobs, running a
+                                // scheduled task now, and downloading, verifying and restoring database
+                                // backups. System admins only (AdminGuard, admin.two_fa); destructive
+                                // routes also take `admin.confirmed`.
+                                $router->group(
+                                    ['middleware' => [Fleetbase\Http\Middleware\AdminGuard::class, 'admin.two_fa']],
+                                    function ($router) {
+                                        $router->get('admin/health', 'AdminHealthController@index');
+                                        $router->get('admin/jobs/queues', 'AdminJobController@queues');
+                                        $router->get('admin/jobs/failed', 'AdminJobController@failed');
+                                        $router->post('admin/jobs/failed/retry', 'AdminJobController@retry');
+                                        $router->post('admin/jobs/failed/flush', 'AdminJobController@flush')->middleware('admin.confirmed');
+                                        $router->get('admin/jobs/failed/{uuid}', 'AdminJobController@show');
+                                        $router->delete('admin/jobs/failed/{uuid}', 'AdminJobController@destroy');
+                                        $router->post('schedule-monitor/{id}/run', 'ScheduleMonitorController@run');
+                                        $router->get('database-backups/runs/{id}/download', 'DatabaseBackupController@download');
+                                        $router->post('database-backups/runs/{id}/verify', 'DatabaseBackupController@verify');
+                                        $router->get('database-backups/restores', 'DatabaseRestoreController@index');
+                                        $router->post('database-backups/restores', 'DatabaseRestoreController@store')->middleware('admin.confirmed');
+                                        $router->get('database-backups/restores/{id}', 'DatabaseRestoreController@show');
+                                        $router->post('database-backups/restores/{id}/maintenance-off', 'DatabaseRestoreController@maintenanceOff')->middleware('admin.confirmed');
+                                    }
+                                );
                                 $router->group(['prefix' => 'database-backups'], function ($router) {
                                     $router->get('settings', 'DatabaseBackupController@getSettings');
                                     $router->post('settings', 'DatabaseBackupController@saveSettings');
@@ -394,7 +488,12 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                         $router->get('versions', $controller('versions'));
                                     }
                                 );
-                                $router->fleetbaseRoutes('webhook-request-logs');
+                                $router->fleetbaseRoutes(
+                                    'webhook-request-logs',
+                                    function ($router, $controller) {
+                                        $router->post('{id}/resend', $controller('resend'));
+                                    }
+                                );
                                 $router->fleetbaseRoutes('companies', null, [], function ($router, $controller) {
                                     $router->get('two-fa', $controller('getTwoFactorSettings'));
                                     $router->post('two-fa', $controller('saveTwoFactorSettings'));
@@ -525,3 +624,5 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
         );
     }
 );
+
+require __DIR__ . '/Carriers/routes.php';
