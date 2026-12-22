@@ -1462,3 +1462,36 @@ test('the page an invitation opens learns who invited its reader, without the co
         ->and($ended->getStatusCode())->toBe(404)
         ->and($ended->getData(true)['code'])->toBe('invitation_not_found');
 });
+
+test('login tells the console to ask for a new password after a system admin issued a one-time one', function () {
+    $capsule = auth_controller_login_bootstrap_database();
+    $capsule->getConnection('mysql')->getSchemaBuilder()->table('users', function ($table) {
+        $table->json('meta')->nullable();
+    });
+    auth_controller_login_insert_user($capsule, ['meta' => json_encode([Fleetbase\Support\AdminUsers::META_PASSWORD_CHANGE_REQUIRED => true])]);
+
+    $response = (new AuthController())->login(auth_controller_login_request([
+        'identity' => 'auth@example.test',
+        'password' => 'correct-password',
+    ]));
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and($response->getData(true))->toMatchArray(['type' => 'admin', 'password_change_required' => true]);
+});
+
+test('joining an organization succeeds when the organization cannot be told about it', function () {
+    $capsule = auth_controller_login_bootstrap_database();
+    auth_controller_login_insert_user($capsule, ['uuid' => 'joining-user', 'email' => 'joining@example.test', 'company_uuid' => 'company-current']);
+    auth_controller_insert_company($capsule, ['uuid' => 'company-join', 'public_id' => 'company_join_public']);
+    auth_controller_insert_join_invite($capsule, 'company-join', 'joining@example.test');
+    $request = auth_controller_join_organization_request(User::find('joining-user'), 'company_join_public');
+    // The notification settings cannot be read, so the notification fails
+    $capsule->getConnection('mysql')->getSchemaBuilder()->rename('settings', 'settings_unreadable');
+
+    $joined = (new AuthController())->joinOrganization($request);
+
+    expect($joined->getStatusCode())->toBe(200)
+        ->and($joined->getData(true))->toBe(['status' => 'ok'])
+        ->and($capsule->getConnection('mysql')->table('company_users')->where(['user_uuid' => 'joining-user', 'company_uuid' => 'company-join'])->exists())->toBeTrue()
+        ->and(collect(app('log')->entries)->first(fn ($entry) => $entry[0] === 'warning')[1] ?? null)->toStartWith('Could not tell the organization that an invitation was accepted: ');
+});

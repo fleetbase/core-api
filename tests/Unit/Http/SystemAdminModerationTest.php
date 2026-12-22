@@ -1093,3 +1093,441 @@ test('expired admin grants are revoked but the last admin is kept', function () 
     expect(moderation_run_command(new ExpireAdminAccess()))->toContain('the only system admin')
         ->and(moderation_user('admin-1')->type)->toBe('admin');
 });
+
+// ---------------------------------------------------------------------------------------------
+// Edge cases: unknown records, refusals and failures that never undo the admin's change
+// ---------------------------------------------------------------------------------------------
+
+class SystemAdminModerationFailingNotifier implements Illuminate\Contracts\Notifications\Dispatcher
+{
+    public function send($notifiables, $notification): void
+    {
+        throw new RuntimeException('Mail server down');
+    }
+
+    public function sendNow($notifiables, $notification, ?array $channels = null): void
+    {
+        $this->send($notifiables, $notification);
+    }
+}
+
+class SystemAdminModerationSmsFake
+{
+    public array $sent = [];
+
+    public function __construct(public mixed $result = ['success' => true])
+    {
+    }
+
+    public function send(string $to, string $message, array $options = []): mixed
+    {
+        $this->sent[] = [$to, $message, $options];
+
+        return $this->result;
+    }
+}
+
+/**
+ * A cache store that is down: every call throws.
+ */
+class SystemAdminModerationBrokenCache
+{
+    public function __call(string $method, array $arguments): mixed
+    {
+        throw new RuntimeException('Cache down');
+    }
+}
+
+function moderation_fail_notifications(): void
+{
+    app()->instance(Illuminate\Contracts\Notifications\Dispatcher::class, new SystemAdminModerationFailingNotifier());
+}
+
+function moderation_break_cache(): void
+{
+    app()->instance('cache', new SystemAdminModerationBrokenCache());
+    Facade::clearResolvedInstance('cache');
+}
+
+function moderation_drop(string $table): void
+{
+    app('db')->connection('mysql')->getSchemaBuilder()->drop($table);
+}
+
+test('every user action answers 404 for a user that does not exist', function () {
+    moderation_fixture();
+    $controller = new AdminUserController();
+    $actions    = ['sessions', 'revokeSessions', 'suspend', 'unsuspend', 'resetTwoFa', 'grantAdmin', 'revokeAdmin', 'resetPassword', 'verify', 'activity', 'addOrganization'];
+
+    foreach ($actions as $action) {
+        $response = $controller->{$action}(moderation_admin_request('POST', ['reason' => 'x']), 'user_nobody');
+
+        expect($response->getStatusCode())->toBe(404)
+            ->and($response->getData(true)['errors'])->toBe(['User not found.']);
+    }
+
+    expect(AdminAuditLog::count())->toBe(0);
+});
+
+test('suspending and unsuspending refuse what is already done and organizations the user is not in', function () {
+    moderation_fixture();
+    $controller = new AdminUserController();
+    $error      = fn ($response) => [$response->getStatusCode(), $response->getData(true)['errors'][0]];
+
+    User::where('uuid', 'owner-1')->update(['status' => 'suspended']);
+    expect($error($controller->suspend(moderation_admin_request('POST', ['scope' => 'account', 'reason' => 'x']), 'owner-1')))->toBe([422, 'This account is already suspended.'])
+        ->and($error($controller->unsuspend(moderation_admin_request('POST', []), 'member-1')))->toBe([422, 'This account is not suspended.']);
+
+    // Membership scope: an unknown organization, then twice the same change.
+    expect($error($controller->suspend(moderation_admin_request('POST', ['scope' => 'membership', 'company' => 'company_nope', 'reason' => 'x']), 'member-1')))->toBe([404, 'Organization not found.'])
+        ->and($error($controller->unsuspend(moderation_admin_request('POST', ['scope' => 'membership', 'company' => 'company_nope']), 'member-1')))->toBe([404, 'Organization not found.'])
+        ->and($error($controller->unsuspend(moderation_admin_request('POST', ['scope' => 'membership', 'company' => 'company-beta']), 'member-1')))->toBe([422, 'This membership is not suspended.']);
+
+    $controller->suspend(moderation_admin_request('POST', ['scope' => 'membership', 'company' => 'company-beta', 'reason' => 'Left', 'sign_out' => false]), 'member-1');
+    expect($error($controller->suspend(moderation_admin_request('POST', ['scope' => 'membership', 'company' => 'company-beta', 'reason' => 'Again']), 'member-1')))->toBe([422, 'This membership is already suspended.'])
+        ->and(AdminAuditLog::where('action', 'user.suspended')->count())->toBe(1);
+});
+
+test('admin grants refuse suspended accounts and revoking refuses users who are not admins', function () {
+    moderation_fixture();
+    $controller = new AdminUserController();
+
+    User::where('uuid', 'owner-1')->update(['status' => 'suspended']);
+    $grant  = $controller->grantAdmin(moderation_admin_request('POST', ['reason' => 'x']), 'owner-1');
+    $revoke = $controller->revokeAdmin(moderation_admin_request('POST', ['reason' => 'x']), 'member-1');
+
+    expect($grant->getStatusCode())->toBe(422)
+        ->and($grant->getData(true)['errors'])->toBe(['Unsuspend this account first.'])
+        ->and($revoke->getStatusCode())->toBe(422)
+        ->and($revoke->getData(true)['errors'])->toBe(['This user is not a system admin.'])
+        ->and(moderation_user('owner-1')->type)->toBe('user');
+});
+
+test('a reset link needs an email address and is withdrawn when it cannot be sent', function () {
+    moderation_fixture();
+    $controller = new AdminUserController();
+
+    User::where('uuid', 'owner-2')->update(['email' => null]);
+    $noEmail = $controller->resetPassword(moderation_admin_request('POST', ['mode' => 'link']), 'owner-2');
+
+    moderation_fail_notifications();
+    $failed = $controller->resetPassword(moderation_admin_request('POST', ['mode' => 'link']), 'owner-1');
+
+    expect($noEmail->getStatusCode())->toBe(422)
+        ->and($noEmail->getData(true)['errors'])->toBe(['This user has no email address to send a link to.'])
+        ->and($failed->getStatusCode())->toBeGreaterThanOrEqual(400)
+        ->and($failed->getData(true)['errors'])->toBe(['Unable to send the password reset link: Mail server down'])
+        ->and(Fleetbase\Models\VerificationCode::where('subject_uuid', 'owner-1')->where('for', 'password_reset')->count())->toBe(0)
+        ->and(AdminAuditLog::count())->toBe(0);
+});
+
+test('verifying a phone texts a link, and a refused or failed send leaves no code behind', function () {
+    moderation_fixture();
+    $controller = new AdminUserController();
+
+    $sms = new SystemAdminModerationSmsFake(['success' => false, 'error' => 'Number is blocked']);
+    app()->instance(Fleetbase\Services\SmsService::class, $sms);
+    $refused = $controller->verify(moderation_admin_request('POST', ['channel' => 'phone', 'mode' => 'send']), 'member-1');
+
+    expect($refused->getData(true)['errors'])->toBe(['Unable to send the verification request: Number is blocked'])
+        ->and($sms->sent[0][0])->toBe('+6591230002')
+        ->and($sms->sent[0][1])->toStartWith('Verify your Fleetbase phone number: ')
+        ->and($sms->sent[0][2])->toBe(['purpose' => 'admin_user_verification'])
+        ->and(Fleetbase\Models\VerificationCode::where('subject_uuid', 'member-1')->count())->toBe(0);
+
+    $sms->result = ['success' => false];
+    expect($controller->verify(moderation_admin_request('POST', ['channel' => 'phone', 'mode' => 'send']), 'member-1')->getData(true)['errors'])
+        ->toBe(['Unable to send the verification request: The SMS provider refused the message.']);
+
+    $sms->result = ['success' => true];
+    $sent        = $controller->verify(moderation_admin_request('POST', ['channel' => 'phone', 'mode' => 'send']), 'member-1')->getData(true);
+
+    expect($sent['audit_log'])->toMatchArray(['action' => 'user.verification_sent'])
+        ->and($sent['audit_log']['meta'])->toMatchArray(['channel' => 'phone', 'mode' => 'send'])
+        ->and(Fleetbase\Models\VerificationCode::where('subject_uuid', 'member-1')->where('for', 'phone_verification')->count())->toBe(1);
+
+    // An email that cannot be sent is reported the same way.
+    User::where('uuid', 'owner-1')->update(['email_verified_at' => null]);
+    moderation_fail_notifications();
+    expect($controller->verify(moderation_admin_request('POST', ['channel' => 'email', 'mode' => 'send']), 'owner-1')->getData(true)['errors'])
+        ->toBe(['Unable to send the verification request: Mail server down']);
+});
+
+test('adding a membership gives a user without an organization that one, and a failed add leaves nothing', function () {
+    moderation_fixture();
+    $controller = new AdminUserController();
+
+    User::where('uuid', 'owner-2')->update(['company_uuid' => null]);
+    $added = $controller->addOrganization(moderation_request('POST', ['company' => 'company_new'], moderation_user('admin-1')), 'owner-2')->getData(true);
+
+    expect($added['user']['company_uuid'] ?? moderation_user('owner-2')->company_uuid)->toBe('company-new')
+        ->and(moderation_user('owner-2')->company_uuid)->toBe('company-new');
+
+    // A role that cannot be assigned: the membership row the add created is removed again.
+    $failed = $controller->addOrganization(moderation_request('POST', ['company' => 'company_new', 'role' => 'No Such Role'], moderation_user('admin-1')), 'owner-1');
+
+    expect($failed->getStatusCode())->toBe(422)
+        ->and($failed->getData(true)['errors'][0])->toStartWith('Could not add the membership: ')
+        ->and(Fleetbase\Models\CompanyUser::where(['company_uuid' => 'company-new', 'user_uuid' => 'owner-1'])->exists())->toBeFalse()
+        ->and(AdminAuditLog::where('action', 'membership.added')->count())->toBe(1);
+});
+
+test('a user reading their own sessions sees which one is current', function () {
+    moderation_fixture();
+    $controller = new AdminUserController();
+
+    $own    = $controller->sessions(moderation_token_request('owner-console', 'GET', '/int/v1/admin/users/owner-1/sessions'), 'owner-1')->getData(true)['sessions'];
+    $plain  = $controller->sessions(moderation_request('GET', [], moderation_user('owner-1')), 'owner-1')->getData(true)['sessions'];
+    $sorted = fn ($sessions) => array_column($sessions, 'current', 'id');
+
+    expect($sorted($own))->toBe(['token_1' => true])
+        ->and($sorted($plain))->toBe(['token_1' => false]);
+});
+
+test('every organization action answers 404 for an organization that does not exist', function () {
+    moderation_fixture();
+    $controller = new AdminOrganizationController();
+    $actions    = ['impact', 'suspend', 'unsuspend', 'archive', 'restore', 'cancelDeletion', 'update', 'limits', 'updateLimits'];
+
+    foreach ($actions as $action) {
+        $response = $controller->{$action}(moderation_admin_request('POST', ['reason' => 'x']), 'company_nope');
+
+        expect($response->getStatusCode())->toBe(404)
+            ->and($response->getData(true)['errors'])->toBe(['Organization not found.']);
+    }
+});
+
+test('accounts that cannot hold a console session cannot be impersonated', function () {
+    moderation_fixture();
+    User::where('uuid', 'customer-1')->update(['type' => 'contact']);
+
+    $response = (new AdminImpersonationController())->store(moderation_admin_request('POST', ['user' => 'customer-1', 'reason' => 'Ticket 9']));
+
+    expect($response->getStatusCode())->toBe(403)
+        ->and($response->getData(true)['code'])->toBe('console_access_not_allowed')
+        ->and(AdminImpersonation::count())->toBe(0);
+});
+
+test('the impersonation guard passes ordinary requests straight through', function () {
+    moderation_fixture();
+
+    $response = (new GuardImpersonation())->handle(moderation_request('POST', [], moderation_user('owner-1'), false, '/int/v1/users/change-password'), fn ($request) => response()->json(['tag' => $request->attributes->get(AdminAudit::IMPERSONATION_ATTRIBUTE)]));
+
+    expect($response->getData(true))->toBe(['tag' => null]);
+});
+
+test('ending an impersonation twice does nothing, and a lost token table does not stop the end', function () {
+    moderation_fixture();
+    $started = (new AdminImpersonationController())->store(moderation_admin_request('POST', ['user' => 'owner-1', 'reason' => 'Ticket 5']))->getData(true);
+    $record  = AdminImpersonation::first();
+
+    moderation_drop('personal_access_tokens');
+    $log = AdminImpersonations::end($record, 'ended', moderation_user('admin-1'));
+
+    expect($log->action)->toBe('impersonation.ended')
+        ->and($log->subject_name)->toBe('Acme Owner')
+        ->and(AdminImpersonation::first()->end_reason)->toBe('ended')
+        ->and(AdminImpersonations::end($record->refresh()))->toBeNull()
+        ->and(AdminAuditLog::where('action', 'like', 'impersonation.%')->count())->toBe(2)
+        ->and($started['impersonation']['uuid'])->toBe($record->uuid);
+});
+
+test('impersonation lookups answer null when the impersonations table is missing', function () {
+    moderation_fixture();
+    $user = moderation_user('owner-1');
+    $user->withAccessToken(new PersonalAccessToken(['name' => AdminImpersonation::TOKEN_PREFIX . 'imp-1']));
+    $request = moderation_request('GET', [], $user);
+
+    moderation_drop('admin_impersonations');
+
+    expect(AdminImpersonations::forRequest($request))->toBeNull()
+        ->and(AdminImpersonations::activeFor(moderation_user('admin-1')))->toBeNull();
+});
+
+test('the impersonation notice falls back to the product name when config cannot be read', function () {
+    moderation_fixture();
+    $appName = new ReflectionMethod(AdminImpersonations::class, 'appName');
+    $config  = app('config');
+
+    expect($appName->invoke(null))->toBe('Fleetbase');
+
+    app()->instance('config', new class {
+        public function get(...$arguments): mixed
+        {
+            throw new RuntimeException('Config is not loaded');
+        }
+    });
+
+    try {
+        expect($appName->invoke(null))->toBe('Fleetbase');
+    } finally {
+        app()->instance('config', $config);
+    }
+});
+
+test('users narrow to contacts, find nothing for a blank id, and end only the devices named', function () {
+    moderation_fixture();
+    $contacts = fn () => AdminUsers::applyRole(User::query(), 'contact')->pluck('uuid')->all();
+
+    expect($contacts())->toBe([]);
+    User::where('uuid', 'customer-1')->update(['type' => 'contact']);
+
+    $member  = moderation_user('member-1');
+    $revoked = AdminUsers::revokeSessions($member, [42, 'device_device-1', 'other_1']);
+
+    expect($contacts())->toBe(['customer-1'])
+        ->and(AdminUsers::find(null))->toBeNull()
+        ->and(AdminUsers::find(''))->toBeNull()
+        ->and($revoked)->toBe(['tokens' => 0, 'devices' => 1])
+        ->and(app('db')->table('user_devices')->where('uuid', 'device-1')->value('status'))->toBe('signed_out')
+        ->and(moderation_tokens('member-1'))->toBe(['member-1', 'Zapier']);
+});
+
+test('activity reads security events, and only admin actions when the activity table is missing', function () {
+    $capsule = moderation_fixture();
+    $capsule->getConnection('mysql')->table('activity_log')->insert([
+        ['log_name' => 'auth', 'description' => 'Signed in', 'subject_type' => User::class, 'subject_id' => 'owner-1', 'causer_type' => null, 'causer_id' => null, 'event' => 'signed_in', 'properties' => '[]', 'created_at' => '2026-12-15 09:00:00', 'updated_at' => '2026-12-15 09:00:00'],
+        ['log_name' => 'auth', 'description' => '2FA turned on', 'subject_type' => User::class, 'subject_id' => 'owner-1', 'causer_type' => null, 'causer_id' => null, 'event' => null, 'properties' => '[]', 'created_at' => '2026-12-16 09:00:00', 'updated_at' => '2026-12-16 09:00:00'],
+    ]);
+    moderation_request('POST', [], moderation_user('admin-1'));
+    AdminAudit::record('user.suspended', ['subject' => moderation_user('owner-1'), 'reason' => 'Fraud']);
+    $owner = moderation_user('owner-1');
+
+    $security = AdminUsers::activity($owner, 'security', 1, 25);
+    expect(array_column($security['events'], 'title'))->toBe(['2FA turned on']);
+
+    moderation_drop('activity_log');
+    $all = AdminUsers::activity($owner, 'all', 1, 25);
+
+    expect(array_column($all['events'], 'type'))->toBe(['admin'])
+        ->and($all['meta']['total'])->toBe(1);
+});
+
+test('an organization is restricted by its own status or a uuid lookup, and a down cache falls back to the database', function () {
+    moderation_fixture();
+
+    expect(AdminOrganizations::isRestricted(moderation_company('company-beta')))->toBeTrue()
+        ->and(AdminOrganizations::isRestricted(moderation_company('company-acme')))->toBeFalse()
+        ->and(AdminOrganizations::isRestricted(null))->toBeFalse()
+        ->and(AdminOrganizations::isRestricted(''))->toBeFalse()
+        ->and(AdminOrganizations::isRestricted('company-old'))->toBeTrue();
+
+    moderation_break_cache();
+    AdminOrganizations::forgetRestricted('company-beta');
+
+    expect(AdminOrganizations::isRestricted('company-beta'))->toBeTrue()
+        ->and(AdminOrganizations::isRestricted('company-acme'))->toBeFalse();
+
+    // Neither the cache nor the database answers: the organization is not restricted.
+    config(['fleetbase.connection.db' => 'nowhere']);
+    expect(AdminOrganizations::isRestricted('company-beta'))->toBeFalse();
+});
+
+test('an archived organization near its purge date needs a look', function () {
+    moderation_fixture();
+    Company::where('uuid', 'company-old')->update(['purge_at' => '2026-12-20 10:00:00']);
+    $soon = AdminOrganizations::attention(moderation_company('company-old'));
+
+    Company::where('uuid', 'company-old')->update(['purge_at' => '2027-02-20 10:00:00']);
+
+    expect($soon)->toBe([['key' => 'purge_soon', 'title' => 'Data is deleted within 7 days']])
+        ->and(AdminOrganizations::attention(moderation_company('company-old')))->toBe([]);
+});
+
+test('an SMS limit keeps the overrides of other organizations, and a down cache does not stop an API limit', function () {
+    moderation_fixture();
+    $stored              = SmsPolicy::stored();
+    $stored['overrides'] = [['company_uuid' => 'company-beta', 'unlimited' => false, 'per_minute' => null, 'per_hour' => null, 'per_day' => 5, 'allowed_countries' => [], 'note' => 'Trial']];
+    SmsPolicy::store($stored);
+
+    AdminOrganizations::updateLimits(moderation_company('company-acme'), ['sms_per_day' => 50]);
+
+    expect(SmsPolicy::overrideFor('company-beta')['per_day'])->toBe(5)
+        ->and(SmsPolicy::overrideFor('company-acme')['per_day'])->toBe(50);
+
+    moderation_break_cache();
+    AdminOrganizations::updateLimits(moderation_company('company-acme'), ['api_requests_per_minute' => 300]);
+
+    $overrides = Setting::where('key', 'system.' . Fleetbase\Support\ApiRateLimits::SETTING_KEY)->value('value')['overrides'];
+    expect($overrides)->toBe([['company_uuid' => 'company-acme', 'unlimited' => false, 'max_attempts' => 300, 'note' => AdminOrganizations::OVERRIDE_NOTE]]);
+});
+
+test('organization reads answer empty values when their tables are missing', function () {
+    moderation_fixture();
+    $acme = moderation_company('company-acme');
+
+    expect(AdminOrganizations::sessionCount([]))->toBe(0)
+        ->and(AdminOrganizations::countWhere('files', 'company-acme', fn ($query) => $query->where('files.no_such_column', 1)))->toBeNull()
+        ->and((new ReflectionMethod(AdminOrganizations::class, 'sumWhere'))->invoke(null, 'files', 'files.no_such_column', 'company-acme'))->toBeNull()
+        ->and((new ReflectionMethod(AdminOrganizations::class, 'staffCount'))->invoke(null, moderation_company('company-new')))->toBe(0)
+        ->and(AdminOrganizations::date('not a date at all'))->toBeNull()
+        ->and(AdminOrganizations::find(null))->toBeNull();
+
+    moderation_drop('personal_access_tokens');
+    moderation_drop('company_users');
+    moderation_drop('settings');
+
+    expect(AdminOrganizations::sessionCount(['owner-1']))->toBe(0)
+        ->and(AdminOrganizations::memberUuids($acme))->toBe([])
+        ->and(AdminOrganizations::storedLimits($acme))->toBe([])
+        ->and(AdminOrganizations::twoFaEnforced($acme))->toBeFalse();
+
+    // Without a connection at all, an optional table reads as not installed.
+    EloquentModel::unsetConnectionResolver();
+    expect(AdminOrganizations::countWhere('files', 'company-acme'))->toBeNull();
+});
+
+test('admin notices go only to users with an email, and a failed send is logged, not thrown', function () {
+    moderation_fixture();
+    $owner = moderation_user('owner-1');
+
+    expect(Fleetbase\Support\AdminNotices::send(null, 'x', 'Subject'))->toBeFalse()
+        ->and(Fleetbase\Support\AdminNotices::send(new User(['email' => '']), 'x', 'Subject'))->toBeFalse()
+        ->and(Fleetbase\Support\AdminNotices::send($owner, 'org_suspended', 'Suspended', ['Line']))->toBeTrue()
+        ->and(moderation_notifier()->to('owner-1')[0])->toBeInstanceOf(AdminActionNotice::class);
+
+    moderation_fail_notifications();
+
+    expect(Fleetbase\Support\AdminNotices::send($owner, 'org_suspended', 'Suspended'))->toBeFalse()
+        ->and(collect(app('log')->entries)->last())->toBe(['warning', 'Admin notice could not be sent.', ['kind' => 'org_suspended', 'user' => 'owner-1', 'error' => 'Mail server down']]);
+});
+
+test('a failed admin notice is reported even when the log cannot be written', function () {
+    moderation_fixture();
+    moderation_fail_notifications();
+    app()->instance('log', new class {
+        public function warning(string $message, array $context = []): void
+        {
+            throw new RuntimeException('Log disk full');
+        }
+    });
+    Facade::clearResolvedInstance('log');
+
+    expect(Fleetbase\Support\AdminNotices::send(moderation_user('owner-1'), 'org_suspended', 'Suspended'))->toBeFalse();
+});
+
+test('admin notices build a console URL, or none when the console host cannot be read', function () {
+    moderation_fixture();
+
+    expect(Fleetbase\Support\AdminNotices::consoleUrl('admin/organizations'))->toContain('console.fleetbase.test/admin/organizations');
+
+    config(['fleetbase.console.host' => ['not', 'a', 'host']]);
+    expect(Fleetbase\Support\AdminNotices::consoleUrl('admin'))->toBeNull();
+});
+
+test('the admin action notice is a mail with a greeting, its lines and an optional button', function () {
+    $owner  = new User(['name' => 'Acme Owner']);
+    $notice = new AdminActionNotice('org_suspended', 'Acme is suspended', ['Reason: chargebacks', 'Contact support.'], 'Open console', 'https://console.fleetbase.test');
+    $mail   = $notice->toMail($owner);
+    $plain  = (new AdminActionNotice('admin_granted', 'You are an admin', ['Welcome.'], 'Open console'))->toMail(new User());
+
+    expect($notice->via($owner))->toBe(['mail'])
+        ->and($mail->subject)->toBe('Acme is suspended')
+        ->and($mail->greeting)->toBe('Hello, Acme Owner,')
+        ->and($mail->introLines)->toBe(['Reason: chargebacks', 'Contact support.'])
+        ->and($mail->actionText)->toBe('Open console')
+        ->and($mail->actionUrl)->toBe('https://console.fleetbase.test')
+        ->and($plain->greeting)->toBe('Hello,')
+        ->and($plain->actionText)->toBeNull()
+        ->and($notice->toArray($owner))->toBe(['kind' => 'org_suspended', 'subject' => 'Acme is suspended', 'lines' => ['Reason: chargebacks', 'Contact support.']]);
+});

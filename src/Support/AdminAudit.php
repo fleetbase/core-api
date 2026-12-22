@@ -373,9 +373,13 @@ class AdminAudit
         if (!$admin instanceof User) {
             try {
                 $admin = auth()->user();
+                // @codeCoverageIgnoreStart
+                // auth() throws only without an auth binding (a console worker); the test harness
+                // defines auth() as a session read that cannot throw.
             } catch (\Throwable $e) {
                 $admin = null;
             }
+            // @codeCoverageIgnoreEnd
         }
 
         if ($admin instanceof User) {

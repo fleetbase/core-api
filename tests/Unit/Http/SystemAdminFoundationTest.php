@@ -516,3 +516,332 @@ test('retention saves valid days, refuses invalid ones and records the change', 
         ->and($empty->getStatusCode())->toBe(422)
         ->and(AdminRetention::days('audit_log'))->toBe(400);
 });
+
+// ---------------------------------------------------------------------------------------------
+// Edge cases: missing tables, odd input and failures that never break the admin's change
+// ---------------------------------------------------------------------------------------------
+
+class SystemAdminSmsFake
+{
+    public array $sent = [];
+
+    public function __construct(public ?Throwable $error = null)
+    {
+    }
+
+    public function send(string $to, string $message, array $options = [], ?string $provider = null): array
+    {
+        if ($this->error) {
+            throw $this->error;
+        }
+
+        $this->sent[] = [$to, $message];
+
+        return ['success' => true];
+    }
+}
+
+function system_admin_drop(string $table): void
+{
+    app('db')->connection('mysql')->getSchemaBuilder()->drop($table);
+}
+
+/**
+ * Run with the session user that this harness's auth() reads set to $user, then put the old one back.
+ */
+function system_admin_with_session_user(mixed $user, Closure $callback): mixed
+{
+    $session = session();
+    $had     = $session->has('user');
+    $before  = $session->get('user');
+    $session->put('user', $user);
+
+    try {
+        return $callback();
+    } finally {
+        $had ? $session->put('user', $before) : $session->remove('user');
+    }
+}
+
+test('capabilities forget a key an extension registered', function () {
+    AdminCapabilities::register('health');
+    expect(AdminCapabilities::has('health'))->toBeTrue();
+
+    AdminCapabilities::forget('health');
+    expect(AdminCapabilities::has('health'))->toBeFalse()
+        ->and(AdminCapabilities::has('audit_log'))->toBeTrue();
+});
+
+test('audit logs filter by an exact action and ignore a date they cannot read', function () {
+    system_admin_fixture();
+    $admin = system_admin_user('admin-1');
+    system_admin_request('POST', [], $admin);
+    AdminAudit::record('settings.mail.updated');
+    AdminAudit::record('settings.mail.tested');
+
+    $controller = new AdminAuditLogController();
+    $exact      = $controller->index(system_admin_request('GET', ['action' => 'settings.mail.updated'], $admin))->getData(true);
+    $badDate    = $controller->index(system_admin_request('GET', ['from' => 'not a date', 'to' => 'nor this'], $admin))->getData(true);
+
+    expect(array_column($exact['audit_logs'], 'action'))->toBe(['settings.mail.updated'])
+        ->and($badDate['meta']['total'])->toBe(2);
+
+    // An admin filter still matches the uuid itself when the users table cannot be read.
+    system_admin_drop('users');
+    $byUuid = $controller->index(system_admin_request('GET', ['admin' => 'admin-1'], $admin))->getData(true);
+
+    expect($byUuid['meta']['total'])->toBe(2)
+        ->and($byUuid['audit_logs'][0]['admin'])->toBe(['uuid' => 'admin-1', 'name' => 'Olive Admin', 'email' => null]);
+});
+
+test('audit entries get identifiers when created directly, and serialize without their admins or organizations', function () {
+    system_admin_fixture();
+
+    $log = AdminAuditLog::create(['admin_uuid' => 'admin-2', 'admin_name' => 'Second Admin', 'action' => 'organization.suspended', 'group' => 'people', 'company_uuid' => 'company-acme', 'created_at' => Carbon::now()]);
+
+    expect($log->uuid)->toMatch('/^[0-9a-f-]{36}$/')
+        ->and($log->public_id)->toMatch('/^audit_[a-z0-9]{10}$/')
+        ->and(AdminAuditLog::findByIdentifier(null))->toBeNull()
+        ->and(AdminAuditLog::findByIdentifier($log->public_id)->uuid)->toBe($log->uuid)
+        ->and(AdminAuditLog::toAuditArrays([]))->toBe([])
+        ->and(AdminAuditLog::toAuditArrays([$log])[0])->toMatchArray(['admin' => ['uuid' => 'admin-2', 'name' => 'Second Admin', 'email' => 'second@x.test'], 'company_name' => 'Acme']);
+
+    system_admin_drop('users');
+    system_admin_drop('companies');
+
+    expect(AdminAuditLog::toAuditArrays([$log])[0])->toMatchArray(['admin' => ['uuid' => 'admin-2', 'name' => 'Second Admin', 'email' => null], 'company_name' => null]);
+});
+
+test('audit record logs and swallows a failure to write the entry', function () {
+    system_admin_fixture();
+
+    expect(AdminAudit::record('settings.mail.updated', ['request' => 'not a request']))->toBeNull()
+        ->and(AdminAuditLog::count())->toBe(0)
+        ->and(collect(app('log')->entries)->last()[1])->toBe('Admin audit entry could not be written.')
+        ->and(collect(app('log')->entries)->last()[2]['action'])->toBe('settings.mail.updated');
+});
+
+test('audit record stays quiet when even the log cannot be written', function () {
+    system_admin_fixture();
+    app()->instance('log', new class {
+        public function warning(string $message, array $context = []): void
+        {
+            throw new RuntimeException('Log disk full');
+        }
+    });
+    Facade::clearResolvedInstance('log');
+
+    expect(AdminAudit::record('settings.mail.updated', ['request' => 'not a request']))->toBeNull()
+        ->and(AdminAuditLog::count())->toBe(0);
+});
+
+test('impersonation records get identifiers when created directly', function () {
+    system_admin_fixture();
+    (require __DIR__ . '/../../../migrations/2026_12_17_100002_create_admin_impersonations_table.php')->up();
+
+    $impersonation = Fleetbase\Models\AdminImpersonation::create(['admin_uuid' => 'admin-1', 'user_uuid' => 'user-1', 'minutes' => 30, 'started_at' => Carbon::now(), 'expires_at' => Carbon::now()->addMinutes(30)]);
+
+    expect($impersonation->uuid)->toMatch('/^[0-9a-f-]{36}$/')
+        ->and($impersonation->public_id)->toMatch('/^' . Fleetbase\Models\AdminImpersonation::PUBLIC_ID_PREFIX . '_[a-z0-9]{10}$/')
+        ->and(Fleetbase\Models\AdminImpersonation::where('uuid', $impersonation->uuid)->value('public_id'))->toBe($impersonation->public_id);
+});
+
+test('audit record keeps a valid group, and finds the admin from auth or nobody', function () {
+    system_admin_fixture();
+    system_admin_request('POST', [], null);
+
+    $explicit = AdminAudit::record('organization.suspended', ['group' => 'security']);
+    $fromAuth = system_admin_with_session_user(['uuid' => 'cli-1', 'name' => 'Deploy script'], fn () => AdminAudit::record('settings.mail.updated'));
+    $nobody   = system_admin_with_session_user(null, fn () => AdminAudit::record('settings.mail.updated'));
+
+    expect($explicit->group)->toBe('security')
+        ->and([$fromAuth->admin_uuid, $fromAuth->admin_name])->toBe(['cli-1', 'Deploy script'])
+        ->and([$nobody->admin_uuid, $nobody->admin_name])->toBe([null, null]);
+});
+
+test('audit record works without a request, and reports no table without a connection', function () {
+    system_admin_fixture();
+    $container = app();
+    $container->forgetInstance('request');
+    $container->bind('request', fn () => throw new RuntimeException('No request in a worker'));
+
+    try {
+        $log = AdminAudit::record('jobs.retried', ['admin' => system_admin_user('admin-1')]);
+    } finally {
+        $container->offsetUnset('request');
+        $container->instance('request', Request::create('/int/v1/test', 'GET'));
+    }
+
+    expect($log->meta)->toMatchArray(['ip' => null, 'user_agent' => null, 'confirmed' => false])
+        ->and($log->group)->toBe('maintenance');
+
+    EloquentModel::unsetConnectionResolver();
+    expect(AdminAudit::tableExists())->toBeFalse();
+});
+
+test('audit masks secret keys, PEM blocks and names subjects only by a readable attribute', function () {
+    expect(AdminAudit::mask(['token' => 'abc', 'password' => '', 'host' => 'x.test']))->toBe(['token' => AdminAudit::MASK, 'password' => '', 'host' => 'x.test'])
+        ->and(AdminAudit::mask("  -----BEGIN PRIVATE KEY-----\nMII...\n-----END PRIVATE KEY-----"))->toBe(AdminAudit::MASK)
+        ->and(AdminAudit::mask('plain'))->toBe('plain')
+        ->and(AdminAudit::subjectName(new Setting(['key' => 'system.mail'])))->toBeNull()
+        ->and(AdminAudit::subjectName(new User(['email' => 'olive@x.test'])))->toBe('olive@x.test');
+});
+
+test('audit snapshots of settings are empty without the settings table', function () {
+    system_admin_fixture();
+    system_admin_drop('settings');
+
+    expect(AdminAudit::snapshotSettings(['system.mail.mailer', 'system.mail.from']))->toBe(['system.mail.mailer' => null, 'system.mail.from' => null]);
+});
+
+test('extensions register their own action groups and subject types', function () {
+    $prefixes = new ReflectionProperty(AdminAudit::class, 'groupPrefixes');
+    $types    = new ReflectionProperty(AdminAudit::class, 'subjectTypes');
+    $saved    = [$prefixes->getValue(), $types->getValue()];
+
+    try {
+        AdminAudit::registerGroupPrefix('fleet-ops', 'people');
+        AdminAudit::registerGroupPrefix('ledger', 'nonsense');
+        AdminAudit::registerSubjectType(Setting::class, 'platform_setting');
+
+        expect(AdminAudit::groupFor('fleet-ops.driver_removed'))->toBe('people')
+            ->and(AdminAudit::groupFor('ledger.invoice_voided'))->toBe('extensions')
+            ->and(AdminAudit::subjectType(new Setting()))->toBe('platform_setting')
+            ->and(AdminAudit::subjectType(new User()))->toBe('user');
+    } finally {
+        $prefixes->setValue(null, $saved[0]);
+        $types->setValue(null, $saved[1]);
+    }
+});
+
+test('confirm answers 401 without a signed-in user', function () {
+    system_admin_fixture();
+    $controller = new AdminConfirmController();
+
+    expect($controller->challenge(system_admin_request('POST'))->getStatusCode())->toBe(401)
+        ->and($controller->confirm(system_admin_request('POST', ['code' => '123456']))->getStatusCode())->toBe(401);
+});
+
+test('confirm by SMS texts a code, and a blocked or failed text is reported', function () {
+    system_admin_fixture();
+    $admin = system_admin_user('admin-1');
+    Setting::configure('user.admin-1.2fa', ['enabled' => true, 'method' => 'sms']);
+
+    $sms = new SystemAdminSmsFake();
+    app()->instance(Fleetbase\Services\SmsService::class, $sms);
+    $challenge = (new AdminConfirmController())->challenge(system_admin_request('POST', [], $admin))->getData(true);
+
+    expect($challenge)->toBe(['method' => 'sms', 'destination' => '+******4567'])
+        ->and($sms->sent[0][0])->toBe('+6591234567')
+        ->and($sms->sent[0][1])->toMatch('/^\d{6} is your Fleetbase confirmation code$/');
+
+    $sms->error = Fleetbase\Exceptions\SmsBlockedException::unavailable();
+    $blocked    = (new AdminConfirmController())->challenge(system_admin_request('POST', [], $admin));
+
+    $sms->error = new RuntimeException('Provider timeout');
+    $failed     = (new AdminConfirmController())->challenge(system_admin_request('POST', [], $admin));
+
+    expect($blocked->getStatusCode())->toBe(429)
+        ->and($blocked->getData(true)['code'])->toBe('sms_blocked')
+        ->and($failed->getStatusCode())->toBe(500)
+        ->and($failed->getData(true)['errors'])->toBe(['The confirmation code could not be sent.']);
+});
+
+test('confirm falls back to whichever contact the admin has', function () {
+    system_admin_fixture();
+    Setting::configure('user.admin-1.2fa', ['enabled' => true, 'method' => 'email']);
+    User::where('uuid', 'admin-1')->update(['email' => null]);
+
+    expect(AdminConfirmation::method(system_admin_user('admin-1')))->toBe('sms');
+
+    User::where('uuid', 'admin-1')->update(['phone' => null]);
+
+    expect(fn () => AdminConfirmation::method(system_admin_user('admin-1')))->toThrow(Fleetbase\Exceptions\AdminConfirmationException::class, 'Set up two-factor authentication');
+});
+
+test('confirm locks out after too many wrong codes', function () {
+    system_admin_fixture();
+    $admin = system_admin_user('admin-1');
+    system_admin_enable_authenticator($admin);
+    Illuminate\Support\Facades\Cache::put('admin_confirm_attempts:admin-1', AdminConfirmation::MAX_ATTEMPTS, 600);
+
+    $locked = (new AdminConfirmController())->confirm(system_admin_request('POST', ['code' => '123456'], $admin));
+    expect($locked->getStatusCode())->toBe(422)
+        ->and($locked->getData(true)['code'])->toBe('code_locked');
+
+    $second = system_admin_user('admin-2');
+    Setting::configure('user.admin-2.2fa', ['enabled' => true, 'method' => 'email']);
+    (new AdminConfirmController())->challenge(system_admin_request('POST', [], $second));
+    $code  = app('db')->table('verification_codes')->where('for', AdminConfirmation::VERIFICATION_PURPOSE)->value('code');
+    $wrong = '111111' === $code ? '222222' : '111111';
+
+    $codes = [];
+    for ($i = 0; $i <= AdminConfirmation::MAX_ATTEMPTS; $i++) {
+        $codes[] = (new AdminConfirmController())->confirm(system_admin_request('POST', ['code' => $wrong], $second))->getData(true)['code'];
+    }
+
+    expect($codes[0])->toBe('code_invalid')
+        ->and(end($codes))->toBe('code_locked');
+});
+
+test('confirm tokens with an unreadable expiry are not valid, and a revoked token is gone', function () {
+    system_admin_fixture();
+    $admin = system_admin_user('admin-1');
+    Illuminate\Support\Facades\Cache::put('admin_confirm:' . hash('sha256', 'odd-token'), ['user_uuid' => 'admin-1', 'expires_at' => 'whenever'], 600);
+    $token = AdminConfirmation::issue($admin)['confirm_token'];
+
+    expect(AdminConfirmation::isValid('odd-token', $admin))->toBeFalse()
+        ->and(AdminConfirmation::isValid($token, $admin))->toBeTrue();
+
+    AdminConfirmation::revoke($token);
+
+    expect(AdminConfirmation::isValid($token, $admin))->toBeFalse()
+        ->and(AdminConfirmation::maskEmail('olive'))->toBe('o***')
+        ->and(AdminConfirmation::maskPhone('123'))->toBe('***');
+});
+
+test('retention knows its rows, refuses days that are not whole numbers and reads nothing without settings', function () {
+    system_admin_fixture();
+
+    expect(AdminRetention::has('audit_log'))->toBeTrue()
+        ->and(AdminRetention::has('nope'))->toBeFalse()
+        ->and(AdminRetention::validate(['audit_log' => 'forever']))->toBe(['Admin audit log must be a whole number of days.'])
+        ->and(fn () => AdminRetention::update(['audit_log' => 'forever']))->toThrow(InvalidArgumentException::class, 'Admin audit log must be a whole number of days.');
+
+    system_admin_drop('settings');
+
+    expect(AdminRetention::stored())->toBe([])
+        ->and(AdminRetention::days('audit_log'))->toBe(365);
+});
+
+test('the security policy reads its defaults and no two-factor without the settings table', function () {
+    system_admin_fixture();
+    system_admin_drop('settings');
+
+    expect(AdminSecurityPolicy::get())->toBe(AdminSecurityPolicy::defaults())
+        ->and(AdminSecurityPolicy::hasTwoFa(system_admin_user('admin-1')))->toBeFalse();
+});
+
+test('two-factor grace has no end without a readable start, and ignores a grant date it cannot read', function () {
+    system_admin_fixture();
+    $admin = system_admin_user('admin-1');
+
+    Setting::configureSystem('security_policy', ['admin_two_fa_required' => true]);
+    $noStart = AdminSecurityPolicy::twoFaStatus($admin);
+
+    Setting::configureSystem('security_policy', ['admin_two_fa_required' => true, AdminSecurityPolicy::REQUIRED_SINCE => 'some day']);
+    $unreadable = AdminSecurityPolicy::twoFaStatus($admin);
+
+    Setting::configureSystem('security_policy', ['admin_two_fa_required' => true, 'admin_two_fa_grace_days' => 7, AdminSecurityPolicy::REQUIRED_SINCE => '2026-12-10T10:00:00+00:00']);
+    $brokenMeta = new class extends User {
+        public function getMeta($key = null, $defaultValue = null)
+        {
+            throw new RuntimeException('meta is corrupt');
+        }
+    };
+    $brokenMeta->forceFill(['uuid' => 'admin-1', 'type' => 'admin']);
+
+    expect($noStart)->toBe(['required' => true, 'enabled' => false, 'grace_ends_at' => null, 'blocked' => false])
+        ->and($unreadable['grace_ends_at'])->toBeNull()
+        ->and(AdminSecurityPolicy::twoFaStatus($brokenMeta))->toBe(['required' => true, 'enabled' => false, 'grace_ends_at' => '2026-12-17T10:00:00+00:00', 'blocked' => true]);
+});

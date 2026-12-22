@@ -1429,4 +1429,111 @@ namespace {
             ->and($restore->error)->toBe('Another restore is already running.')
             ->and(array_unique(array_values(admin_ops_steps($restore))))->toBe(['skipped']);
     });
+    // ---------------------------------------------------------------------------------------
+    // Health: the less common outcomes of each check
+    // ---------------------------------------------------------------------------------------
+
+    test('health reports a cache that cannot be written or does not keep what is written', function () {
+        admin_ops_fixture();
+
+        app()->instance('cache', new class {
+            public function put(...$arguments): void
+            {
+                throw new RuntimeException('Connection refused');
+            }
+        });
+        Facade::clearResolvedInstance('cache');
+        $down = AdminHealth::cache();
+
+        app()->instance('cache', new class {
+            public function put(...$arguments): void
+            {
+            }
+
+            public function get(...$arguments): mixed
+            {
+                return null;
+            }
+
+            public function forget(...$arguments): void
+            {
+            }
+        });
+        Facade::clearResolvedInstance('cache');
+
+        expect($down)->toMatchArray(['status' => 'critical', 'summary' => 'The cache cannot be written.', 'detail' => 'Connection refused'])
+            ->and(AdminHealth::cache())->toMatchArray(['status' => 'critical', 'summary' => 'The cache does not keep what is written to it.', 'detail' => 'Store "redis" returned nothing for a value written a moment before.']);
+    });
+
+    test('health cannot judge the scheduler or backups before their tables exist', function () {
+        admin_ops_fixture();
+        $schema = app('db')->connection('mysql')->getSchemaBuilder();
+        $schema->drop('monitored_scheduled_tasks');
+        $schema->drop('database_restores');
+        $schema->drop('database_backups');
+
+        expect(AdminHealth::scheduler())->toMatchArray(['status' => 'unknown', 'summary' => 'The schedule monitor is not installed.'])
+            ->and(AdminHealth::backups())->toMatchArray(['status' => 'unknown', 'summary' => 'Backup runs are not recorded yet.']);
+    });
+
+    test('health warns when the latest backup failed even though a recent one succeeded', function () {
+        admin_ops_fixture();
+        DatabaseBackup::create(['connection_name' => 'mysql', 'database' => 'fleetbase', 'status' => 'completed', 'trigger' => 'scheduled', 'disk' => 'backups', 'path' => 'a.sql.gz', 'started_at' => '2026-12-17 02:00:00']);
+        DatabaseBackup::create(['connection_name' => 'mysql', 'database' => 'fleetbase', 'status' => 'failed', 'trigger' => 'manual', 'disk' => 'backups', 'path' => null, 'started_at' => '2026-12-17 09:00:00', 'error' => 'Disk full']);
+
+        expect(AdminHealth::backups())->toMatchArray(['status' => 'warning', 'summary' => 'The latest backup failed.', 'detail' => 'The last good backup started 8 hours ago (daily schedule).']);
+    });
+
+    test('backup schedules are allowed their own interval before a backup counts as late', function () {
+        $interval = new ReflectionMethod(AdminHealth::class, 'backupIntervalMinutes');
+
+        expect(array_map(fn ($frequency) => $interval->invoke(null, $frequency), ['hourly', 'every_six_hours', 'every_twelve_hours', 'daily', 'weekly']))
+            ->toBe([60, 360, 720, 1440, 10080]);
+    });
+
+    test('health reports a disk that does not give back what was written to it', function () {
+        admin_ops_fixture();
+        app()->instance('filesystem', new class {
+            public function disk(?string $name = null): object
+            {
+                return new class {
+                    public function put(string $path, string $contents): bool
+                    {
+                        return true;
+                    }
+
+                    public function get(string $path): ?string
+                    {
+                        return 'something else';
+                    }
+
+                    public function delete(string $path): bool
+                    {
+                        return true;
+                    }
+                };
+            }
+        });
+        Facade::clearResolvedInstance('filesystem');
+
+        expect(AdminHealth::storage())->toMatchArray(['status' => 'critical', 'summary' => 'Files written to the default disk cannot be read back.', 'detail' => 'Disk "local".']);
+    });
+
+    test('health reports a missing mailer as critical', function () {
+        admin_ops_fixture(['mail.default' => '']);
+
+        expect(AdminHealth::mail())->toMatchArray(['status' => 'critical', 'summary' => 'No mailer is configured.']);
+    });
+
+    test('health reads the connected clients from a running socket server', function () {
+        admin_ops_fixture([
+            'broadcasting.connections.socketcluster.auth_key'    => str_repeat('k', 48),
+            'broadcasting.connections.socketcluster.publish_url' => 'http://socket.x.test:8001',
+        ]);
+        Illuminate\Support\Facades\Http::swap(new Illuminate\Http\Client\Factory());
+        Illuminate\Support\Facades\Http::fake(['*' => Illuminate\Support\Facades\Http::sequence()->push(['clientCount' => 7], 200)->push(['uptime' => 30], 200)]);
+
+        expect(AdminHealth::realtime())->toBe(['title' => 'Realtime', 'status' => 'ok', 'summary' => 'The socket server is running.', 'metric' => ['label' => 'Connected', 'value' => 7, 'unit' => 'clients']])
+            ->and(AdminHealth::realtime()['metric'])->toBeNull();
+    });
 }

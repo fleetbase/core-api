@@ -392,4 +392,67 @@ namespace {
         expect($controller->resend('log-failed')->getStatusCode())->toBe(202)
             ->and($bus->jobs)->toHaveCount(3);
     });
+
+    test('a delivery whose event was deleted cannot be resent', function () {
+        ['bus' => $bus, 'endpoint' => $endpoint] = webhook_resend_boot();
+        app('db')->connection('mysql')->table('webhook_request_logs')->insert(['uuid' => 'log-orphan', 'public_id' => 'webhook_orphan', 'company_uuid' => 'company-1', 'webhook_uuid' => $endpoint->uuid, 'api_event_uuid' => 'event-deleted', 'status_code' => 500, 'status' => 'failed']);
+        $controller = (new ReflectionClass(WebhookResendPermittedController::class))->newInstanceWithoutConstructor();
+
+        $response = $controller->resend('log-orphan');
+
+        expect($response->getStatusCode())->toBe(422)
+            ->and($response->getData(true)['errors'])->toBe(['The event this delivery sent no longer exists.'])
+            ->and($bus->jobs)->toBe([]);
+    });
+
+    test('a resend that cannot be queued answers 500 and can be tried again at once', function () {
+        ['cache' => $cache] = webhook_resend_boot();
+        app()->instance('bus', new class {
+            public function dispatch(mixed $job): mixed
+            {
+                throw new RuntimeException('Connection refused [tcp://redis:6379]');
+            }
+        });
+        $controller = (new ReflectionClass(WebhookResendPermittedController::class))->newInstanceWithoutConstructor();
+
+        $response = $controller->resend('log-failed');
+
+        expect($response->getStatusCode())->toBe(500)
+            ->and($response->getData(true)['errors'])->toBe(['The delivery could not be queued. Try again.'])
+            // The throttle lock is released, so the next click is not refused.
+            ->and($cache->has('webhook-request-log:resend:log-failed'))->toBeFalse()
+            ->and(app('log')->entries)->toContain(['error', 'Webhook resend failed to queue: Connection refused [tcp://redis:6379]', ['webhook_request_log_uuid' => 'log-failed']]);
+    });
+
+    test('a delivery sent with a personal access token is signed with that token again', function () {
+        ['bus' => $bus, 'endpoint' => $endpoint] = webhook_resend_boot();
+        $db                                      = app('db')->connection('mysql');
+        $db->getSchemaBuilder()->create('personal_access_tokens', function ($table) {
+            $table->id();
+            $table->string('name')->nullable();
+            $table->string('token', 64)->unique();
+            $table->timestamps();
+        });
+        $tokenId = $db->table('personal_access_tokens')->insertGetId(['name' => 'console', 'token' => 'hashed-personal-token']);
+        $db->table('webhook_request_logs')->insert(['uuid' => 'log-token', 'public_id' => 'webhook_token', 'company_uuid' => 'company-1', 'webhook_uuid' => $endpoint->uuid, 'api_event_uuid' => 'event-1', 'access_token_id' => $tokenId, 'status_code' => 502, 'status' => 'failed']);
+        $controller = (new ReflectionClass(WebhookResendPermittedController::class))->newInstanceWithoutConstructor();
+
+        expect($controller->resend('log-token')->getStatusCode())->toBe(202)
+            ->and($bus->jobs[0]->headers['Signature'])->toBe(hash_hmac('sha256', json_encode($bus->jobs[0]->payload), 'hashed-personal-token'))
+            ->and($bus->jobs[0]->meta['access_token_id'])->toBe($tokenId);
+    });
+
+    test('an endpoint secret that cannot be decrypted leaves the resend with only the legacy signature', function () {
+        ['bus' => $bus, 'endpoint' => $endpoint] = webhook_resend_boot();
+        // Written under another app key: the encrypted cast cannot read it.
+        app('db')->connection('mysql')->table('webhook_endpoints')->where('uuid', $endpoint->uuid)->update(['secret' => 'eyJpdiI6Im90aGVyLWtleSJ9']);
+        $controller = (new ReflectionClass(WebhookResendPermittedController::class))->newInstanceWithoutConstructor();
+
+        expect($controller->resend('log-failed')->getStatusCode())->toBe(202)
+            ->and($bus->jobs[0]->headers)->toHaveKey('Signature')
+            ->and($bus->jobs[0]->headers)->not->toHaveKey(EndpointSignature::HEADER)
+            ->and(app('log')->entries[0][0])->toBe('warning')
+            ->and(app('log')->entries[0][1])->toStartWith('Webhook endpoint signing secret unavailable: ')
+            ->and(app('log')->entries[0][2])->toBe(['webhook_uuid' => $endpoint->uuid]);
+    });
 }
