@@ -88,9 +88,17 @@ class CompanyUser extends Model
      */
     public function assignSingleRole($role): self
     {
-        DB::table('model_has_roles')->where('model_uuid', $this->uuid)->delete();
+        // One step, so the current role stays when the new one cannot be assigned
+        DB::transaction(function () use ($role) {
+            DB::table('model_has_roles')->where('model_uuid', $this->uuid)->delete();
 
-        return $this->assignRole($role);
+            // assignRole() skips the roles it finds loaded, which would still be the ones just deleted
+            $this->unsetRelation('roles');
+
+            $this->assignRole($role);
+        });
+
+        return $this;
     }
 
     /**

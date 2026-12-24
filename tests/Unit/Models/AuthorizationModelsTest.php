@@ -85,6 +85,7 @@ class AuthorizationModelsTaggedCacheFake
 class AuthorizationModelsPermissionRegistrarFake
 {
     public string $pivotPermission = 'permission_id';
+    public string $pivotRole       = 'role_id';
     public bool $teams             = false;
     public string $teamsKey        = 'team_id';
 
@@ -200,6 +201,46 @@ it('resets existing role pivots before assigning a single company user role', fu
         ->and($companyUser->assignSingleRole('Dispatcher'))->toBe($companyUser)
         ->and($companyUser->assignedRoles)->toBe([['Dispatcher']])
         ->and($capsule->getConnection('mysql')->table('model_has_roles')->pluck('model_uuid')->all())->toBe(['other-company-user']);
+});
+
+it('reassigns a role the company user has already loaded', function () {
+    $connection = authorization_models_database()->getConnection('mysql');
+    config(['auth.defaults.guard' => 'sanctum']);
+    $roles = $connection->table('model_has_roles');
+    $connection->table('roles')->insert([
+        ['id' => 'role-1', 'name' => 'Administrator', 'guard_name' => 'sanctum'],
+        ['id' => 'role-2', 'name' => 'Dispatcher', 'guard_name' => 'sanctum'],
+    ]);
+    $roles->clone()->insert(['role_id' => 'role-1', 'model_type' => CompanyUser::class, 'model_uuid' => 'company-user-1']);
+
+    $companyUser = new CompanyUser();
+    $companyUser->setRawAttributes(['uuid' => 'company-user-1'], true);
+    $companyUser->exists = true;
+    $companyUser->load('roles');
+
+    $companyUser->assignSingleRole(Role::where('id', 'role-1')->first());
+    expect($roles->clone()->pluck('role_id')->all())->toBe(['role-1'])
+        ->and($companyUser->roles->pluck('id')->all())->toBe(['role-1']);
+
+    $companyUser->assignSingleRole(Role::where('id', 'role-2')->first());
+    expect($roles->clone()->pluck('role_id')->all())->toBe(['role-2'])
+        ->and($companyUser->roles->pluck('id')->all())->toBe(['role-2']);
+});
+
+it('keeps the current role when the new one cannot be assigned', function () {
+    $roles = authorization_models_database()->getConnection('mysql')->table('model_has_roles');
+    $roles->clone()->insert(['role_id' => 'role-1', 'model_type' => CompanyUser::class, 'model_uuid' => 'company-user-1']);
+
+    $companyUser = new class extends CompanyUser {
+        public function assignRole(...$roles)
+        {
+            throw new RuntimeException('role unavailable');
+        }
+    };
+    $companyUser->setRawAttributes(['uuid' => 'company-user-1'], true);
+
+    expect(fn () => $companyUser->assignSingleRole('Missing'))->toThrow(RuntimeException::class, 'role unavailable')
+        ->and($roles->clone()->pluck('role_id')->all())->toBe(['role-1']);
 });
 
 it('merges direct role policy and role-policy permissions for company users', function () {

@@ -1200,6 +1200,26 @@ test('user controller updates mutable user fields while preserving unchanged ide
         ->and($db->table('model_has_policies')->where('model_type', Fleetbase\Models\CompanyUser::class)->where('model_uuid', $companyUser->uuid)->where('policy_id', 'policy-update-user')->exists())->toBeTrue();
 });
 
+test('user controller keeps the role of a user saved without changing it, and replaces it when it changes', function () {
+    $capsule = user_controller_database();
+    user_controller_owner_is_administrator($capsule);
+    $db = $capsule->getConnection('mysql');
+    $db->table('roles')->insert(['id' => 'Operator', 'company_uuid' => 'company-1', 'name' => 'Operator', 'guard_name' => 'sanctum', 'created_at' => '2026-07-18 10:00:00', 'updated_at' => '2026-07-18 10:00:00']);
+
+    $save  = fn (string $role) => user_controller_without_request_validation()->updateRecord(user_controller_request('PATCH', [
+        'user' => ['name' => 'Owner Renamed', 'role' => $role],
+    ], user_controller_user('owner-1'), 'updateRecord'), 'owner-1');
+    $roles = fn () => $db->table('model_has_roles')->where('model_uuid', 'pivot-owner-1')->pluck('role_id')->all();
+
+    // The console sends the role with every save of a user, the profile page included
+    expect($save('Administrator'))->toBeArray()
+        ->and($roles())->toBe(['Administrator'])
+        ->and($save('Administrator'))->toBeArray()
+        ->and($roles())->toBe(['Administrator'])
+        ->and($save('Operator'))->toBeArray()
+        ->and($roles())->toBe(['Operator']);
+});
+
 test('user controller rejects update edge cases before mutating scoped users', function () {
     $capsule = user_controller_database();
     $db      = $capsule->getConnection('mysql');
