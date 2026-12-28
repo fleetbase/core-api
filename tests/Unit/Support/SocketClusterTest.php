@@ -312,6 +312,8 @@ it('applies the connection options to the websocket client', function () {
 });
 
 it('waits five seconds for the socket server unless a timeout is configured', function () {
+    bind_test_container(['broadcasting.connections.socketcluster.options' => []]);
+
     $service       = new SocketClusterService(['host' => 'socket.test']);
     $configuration = (fn () => $this->configuration)->call($service->getClient());
 
