@@ -34,7 +34,7 @@ class SocketClusterServiceProbe extends SocketClusterService
 
 class SocketClusterClientFake extends Client
 {
-    public array $sent = [];
+    public array $sent      = [];
     public int $disconnects = 0;
     private bool $connected = false;
 
