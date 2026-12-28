@@ -4,7 +4,7 @@
         <tr>
             <td class="header">
                 <a href="{{ \Fleetbase\Support\Utils::consoleUrl() }}" style="display: inline-block;">
-                    <img src="{{ \Fleetbase\Models\Setting::getBrandingLogoUrl() }}" alt="{{ config('app.name') }} Logo" class="logo" style="height: 35px; width: 200px; max-height: 60px; max-width: 250px;">
+                    <img src="{{ \Fleetbase\Models\Setting::getBrandingLogoUrl() }}" alt="{{ config('app.name') }} Logo" class="logo" style="height: 32px; width: auto; max-width: 220px;">
                 </a>
             </td>
         </tr>

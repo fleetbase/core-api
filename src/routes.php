@@ -420,6 +420,8 @@ Route::prefix(config('fleetbase.api.routing.prefix', '/'))->namespace('Fleetbase
                                     ['middleware' => [Fleetbase\Http\Middleware\AdminGuard::class, 'admin.two_fa']],
                                     function ($router) {
                                         $router->get('admin/health', 'AdminHealthController@index');
+                                        $router->get('admin/mail-previews', 'AdminMailPreviewController@index');
+                                        $router->get('admin/mail-previews/{id}', 'AdminMailPreviewController@show');
                                         $router->get('admin/jobs/queues', 'AdminJobController@queues');
                                         $router->get('admin/jobs/failed', 'AdminJobController@failed');
                                         $router->post('admin/jobs/failed/retry', 'AdminJobController@retry');
