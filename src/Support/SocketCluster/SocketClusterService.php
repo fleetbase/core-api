@@ -4,7 +4,13 @@ namespace Fleetbase\Support\SocketCluster;
 
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Phrity\Net\Context;
 use WebSocket\Client;
+use WebSocket\Configuration;
+use WebSocket\Message\Binary;
+use WebSocket\Message\Close;
+use WebSocket\Message\Text;
+use WebSocket\Middleware\PingResponder;
 
 /**
  * Class SocketClusterService.
@@ -17,6 +23,11 @@ use WebSocket\Client;
  */
 class SocketClusterService
 {
+    /**
+     * Seconds to wait for the socket server when no `timeout` option is set.
+     */
+    public const DEFAULT_TIMEOUT = 5;
+
     /**
      * WebSocket client instance.
      */
@@ -97,7 +108,32 @@ class SocketClusterService
     {
         $this->options = $options = $this->getOptions($options);
         $this->uri     = $uri = $this->parseOptions($options);
-        $this->client  = new Client($uri, $options);
+        $this->client  = static::createClient($uri, $options);
+    }
+
+    /**
+     * Create the websocket client from the connection options: `timeout` (seconds), `headers`,
+     * `origin`, `context` (stream context or its options), `fragment_size`, `persistent` and `logger`.
+     */
+    protected static function createClient(string $uri, array $options): Client
+    {
+        $context = $options['context'] ?? null;
+        $timeout = $options['timeout'] ?? null;
+        $headers = array_merge(isset($options['origin']) ? ['Origin' => $options['origin']] : [], $options['headers'] ?? []);
+
+        $client = new Client($uri, new Configuration(
+            logger: $options['logger'] ?? null,
+            context: is_array($context) ? (new Context())->setOptions($context) : new Context($context),
+            timeout: is_numeric($timeout) ? (float) $timeout : self::DEFAULT_TIMEOUT,
+            frameSize: $options['fragment_size'] ?? null,
+            persistent: ($options['persistent'] ?? false) === true,
+        ));
+
+        foreach ($headers as $name => $value) {
+            $client->addHeader($name, is_array($value) ? implode(', ', $value) : (string) $value);
+        }
+
+        return $client->addMiddleware(new PingResponder());
     }
 
     /**
@@ -150,11 +186,8 @@ class SocketClusterService
      * @param string $channel the channel to send the message to
      * @param array  $data    the data to send in the message (optional)
      *
-     * @return bool returns true if the message was sent successfully, false otherwise
-     *
-     * @throws \WebSocket\ConnectionException if there is a connection error
-     * @throws \WebSocket\TimeoutException    if the operation times out
-     * @throws \Throwable                     if any other error occurs
+     * @return bool Returns true if the message was sent successfully, false otherwise. Failures are
+     *              not thrown; `error()` gives the reason.
      */
     public function send($channel, array $data = []): bool
     {
@@ -169,18 +202,62 @@ class SocketClusterService
         try {
             $this->handshake($cid);
             $this->client->send($message);
-            $this->response = $this->client->receive();
-            $this->client->close();
+            $this->response = $this->receive();
+            $this->close();
             $this->sent = true;
-        } catch (\WebSocket\TimeoutException $e) {
-            $this->error = $e->getMessage();
-        } catch (\WebSocket\ConnectionException $e) {
-            $this->error = $e->getMessage();
         } catch (\Throwable $e) {
             $this->error = $e->getMessage();
+            $this->client->disconnect();
         }
 
         return $this->sent;
+    }
+
+    /**
+     * Waits for the next text or binary message and returns its content, or null when the
+     * server closes the connection instead. Pings are answered by the client's PingResponder.
+     */
+    protected function receive(): ?string
+    {
+        while (true) {
+            $message = $this->client->receive();
+
+            if ($message instanceof Text || $message instanceof Binary) {
+                return $message->getContent();
+            }
+
+            if ($message instanceof Close) {
+                // A close frame without a status reads as 0, which must not be sent back.
+                $status = $message->getCloseStatus() ?: 1000;
+
+                $this->client->send(new Close($status, 'Close acknowledged: ' . $status));
+                $this->client->disconnect();
+
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Closes the connection and waits for the server to acknowledge it.
+     *
+     * The library's CloseHandler is not used because it shuts down the writing side of the
+     * socket first, and a proxy in front of the socket server may then drop the connection
+     * before the acknowledgement arrives.
+     */
+    protected function close(): void
+    {
+        if (!$this->client->isConnected()) {
+            return;
+        }
+
+        $this->client->close();
+
+        while (!$this->client->receive() instanceof Close) {
+            // Messages still on their way when the close was sent are dropped.
+        }
+
+        $this->client->disconnect();
     }
 
     /**
@@ -327,10 +404,6 @@ class SocketClusterService
      * @param int $cid the connection ID for the handshake
      *
      * @return bool returns true if the handshake was sent successfully, false otherwise
-     *
-     * @throws \WebSocket\ConnectionException if there is a connection error
-     * @throws \WebSocket\TimeoutException    if the operation times out
-     * @throws \Throwable                     if any other error occurs
      */
     public function handshake($cid)
     {
@@ -339,14 +412,11 @@ class SocketClusterService
 
         try {
             $this->client->send($handshake);
-            $this->handshakeResponse = $this->client->receive();
+            $this->handshakeResponse = $this->receive();
             $this->handshakeSent     = true;
-        } catch (\WebSocket\TimeoutException $e) {
-            $this->handshakeError = $e->getMessage();
-        } catch (\WebSocket\ConnectionException $e) {
-            $this->handshakeError = $e->getMessage();
         } catch (\Throwable $e) {
             $this->handshakeError = $e->getMessage();
+            $this->client->disconnect();
         }
 
         return $this->handshakeSent;

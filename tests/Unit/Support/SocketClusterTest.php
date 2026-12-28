@@ -6,9 +6,13 @@ use Fleetbase\Support\SocketCluster\SocketClusterMessage;
 use Fleetbase\Support\SocketCluster\SocketClusterService;
 use Illuminate\Broadcasting\Channel;
 use WebSocket\Client;
-use WebSocket\ConnectionException;
+use WebSocket\Exception\ConnectionClosedException;
+use WebSocket\Exception\ConnectionTimeoutException;
+use WebSocket\Message\Binary;
+use WebSocket\Message\Close;
+use WebSocket\Message\Message;
+use WebSocket\Message\Ping;
 use WebSocket\Message\Text;
-use WebSocket\TimeoutException;
 
 class SocketClusterServiceProbe extends SocketClusterService
 {
@@ -31,33 +35,42 @@ class SocketClusterServiceProbe extends SocketClusterService
 class SocketClusterClientFake extends Client
 {
     public array $sent = [];
-    public int $closed = 0;
+    public int $disconnects = 0;
+    private bool $connected = false;
 
     public function __construct(private array $receives = [], private ?Throwable $sendException = null, private ?Throwable $receiveException = null)
     {
     }
 
-    public function send($payload, string $opcode = 'text', ?bool $masked = null): void
+    public function send(Message $message): Message
     {
+        $this->connected = true;
+
         if ($this->sendException) {
             throw $this->sendException;
         }
 
-        $this->sent[] = $payload;
+        return $this->sent[] = $message;
     }
 
-    public function receive()
+    public function receive(): Message
     {
         if ($this->receiveException) {
             throw $this->receiveException;
         }
 
-        return array_shift($this->receives) ?? null;
+        return array_shift($this->receives) ?? throw new ConnectionTimeoutException();
     }
 
-    public function close(int $status = 1000, string $message = 'ttfn'): void
+    public function isConnected(): bool
     {
-        $this->closed++;
+        return $this->connected;
+    }
+
+    public function disconnect(): void
+    {
+        $this->connected = false;
+        $this->disconnects++;
     }
 }
 
@@ -272,9 +285,49 @@ it('sends configured handshake headers such as Origin to the websocket client', 
         'headers' => ['Origin' => 'https://console.example.test'],
     ]);
 
-    $clientOptions = (fn () => $this->options)->call($service->getClient());
+    $headers = (fn () => $this->headers)->call($service->getClient());
 
-    expect($clientOptions['headers'])->toBe(['Origin' => 'https://console.example.test']);
+    expect($headers)->toBe(['Origin' => 'https://console.example.test']);
+});
+
+it('applies the connection options to the websocket client', function () {
+    $service = new SocketClusterService([
+        'host'          => 'socket.test',
+        'timeout'       => '3',
+        'fragment_size' => 1024,
+        'persistent'    => true,
+        'context'       => ['ssl' => ['verify_peer' => false]],
+        'origin'        => 'https://console.example.test',
+        'headers'       => ['X-Forwarded-For' => ['10.0.0.1', '10.0.0.2']],
+    ]);
+
+    $configuration = (fn () => $this->configuration)->call($service->getClient());
+    $headers       = (fn () => $this->headers)->call($service->getClient());
+
+    expect($configuration->getTimeout())->toBe(3.0)
+        ->and($configuration->getFrameSize())->toBe(1024)
+        ->and($configuration->isPersistent())->toBeTrue()
+        ->and($configuration->getContext()->getOption('ssl', 'verify_peer'))->toBeFalse()
+        ->and($headers)->toBe(['Origin' => 'https://console.example.test', 'X-Forwarded-For' => '10.0.0.1, 10.0.0.2']);
+});
+
+it('waits five seconds for the socket server unless a timeout is configured', function () {
+    $service       = new SocketClusterService(['host' => 'socket.test']);
+    $configuration = (fn () => $this->configuration)->call($service->getClient());
+
+    expect($configuration->getTimeout())->toBe(5)
+        ->and($configuration->isPersistent())->toBeFalse();
+});
+
+it('frames socket cluster messages as websocket text', function () {
+    $message = new SocketClusterMessage('activity', ['count' => 2], 51);
+    $frames  = $message->getFrames(16);
+
+    expect(count($frames))->toBeGreaterThan(1)
+        ->and($frames[0]->getOpcode())->toBe(1)
+        ->and($frames[1]->getOpcode())->toBe(0)
+        ->and(implode('', array_map(fn ($frame) => $frame->getPayload(), $frames)))->toBe($message->getContent())
+        ->and((new SocketClusterHandshake(1))->getFrames()[0]->getOpcode())->toBe(1);
 });
 
 it('broadcasts payloads to every channel through the socket cluster service', function () {
@@ -291,7 +344,7 @@ it('broadcasts payloads to every channel through the socket cluster service', fu
 });
 
 it('sends socket cluster handshakes messages and records successful response state', function () {
-    $client  = new SocketClusterClientFake(['handshake-ok', 'publish-ok']);
+    $client  = new SocketClusterClientFake([new Text('handshake-ok'), new Ping(), new Binary('publish-ok'), new Text('late'), new Close(1000)]);
     $service = new SocketClusterServiceHarness($client, ['timeout' => ' 5 ']);
 
     expect($service->getClient())->toBe($client)
@@ -300,24 +353,45 @@ it('sends socket cluster handshakes messages and records successful response sta
         ->and($service->send('activity', ['count' => 2]))->toBeTrue()
         ->and($service->response())->toBe('publish-ok')
         ->and($service->error())->toBeNull()
-        ->and($client->closed)->toBe(1)
-        ->and($client->sent)->toHaveCount(2)
+        ->and($client->isConnected())->toBeFalse()
+        ->and($client->disconnects)->toBe(1)
+        ->and($client->sent)->toHaveCount(3)
         ->and($client->sent[0])->toBeInstanceOf(SocketClusterHandshake::class)
-        ->and($client->sent[1])->toBeInstanceOf(SocketClusterMessage::class);
+        ->and($client->sent[1])->toBeInstanceOf(SocketClusterMessage::class)
+        ->and($client->sent[2])->toBeInstanceOf(Close::class);
 });
 
+it('acknowledges a close from the server and reports no response', function (int $received, int $acknowledged) {
+    $client  = new SocketClusterClientFake([new Text('handshake-ok'), new Close($received)]);
+    $service = new SocketClusterServiceHarness($client);
+
+    expect($service->send('activity'))->toBeTrue()
+        ->and($service->response())->toBeNull()
+        ->and($client->isConnected())->toBeFalse()
+        ->and($client->sent)->toHaveCount(3)
+        ->and($client->sent[2])->toBeInstanceOf(Close::class)
+        ->and($client->sent[2]->getCloseStatus())->toBe($acknowledged);
+})->with([
+    'with a status'    => [4009, 4009],
+    'without a status' => [0, 1000],
+]);
+
 it('captures socket cluster send and handshake failures without throwing', function (Throwable $exception, string $message) {
-    $sendService = new SocketClusterServiceHarness(new SocketClusterClientFake([], $exception));
+    $sendClient  = new SocketClusterClientFake([], $exception);
+    $sendService = new SocketClusterServiceHarness($sendClient);
 
     expect($sendService->send('activity'))->toBeFalse()
-        ->and($sendService->error())->toBe($message);
+        ->and($sendService->error())->toBe($message)
+        ->and($sendClient->isConnected())->toBeFalse();
 
-    $handshakeService = new SocketClusterServiceHarness(new SocketClusterClientFake([], null, $exception));
+    $handshakeClient  = new SocketClusterClientFake([], null, $exception);
+    $handshakeService = new SocketClusterServiceHarness($handshakeClient);
 
     expect($handshakeService->handshake(10))->toBeFalse()
-        ->and($handshakeService->handshakeError())->toBe($message);
+        ->and($handshakeService->handshakeError())->toBe($message)
+        ->and($handshakeClient->isConnected())->toBeFalse();
 })->with([
-    'connection exception' => [new ConnectionException('socket unavailable'), 'socket unavailable'],
-    'timeout exception'    => [new TimeoutException('socket timed out'), 'socket timed out'],
+    'connection exception' => [new ConnectionClosedException(), 'Connection has unexpectedly closed'],
+    'timeout exception'    => [new ConnectionTimeoutException(), 'Connection operation timeout'],
     'generic exception'    => [new RuntimeException('socket failed'), 'socket failed'],
 ]);
