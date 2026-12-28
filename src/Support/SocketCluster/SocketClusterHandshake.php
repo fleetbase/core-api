@@ -10,13 +10,6 @@ namespace Fleetbase\Support\SocketCluster;
 class SocketClusterHandshake extends SocketClusterMessage
 {
     /**
-     * The opcode for the message.
-     *
-     * @var string
-     */
-    protected $opcode = 'text';
-
-    /**
      * Create a new SocketCluster Handshake Message instance.
      *
      * @param int $cid the socketcluster cid to use

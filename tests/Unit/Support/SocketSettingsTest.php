@@ -34,7 +34,7 @@ function socket_settings_env(): array
 
 function socket_settings_client_headers(SocketClusterService $service): array
 {
-    return (fn () => $this->options)->call($service->getClient())['headers'] ?? [];
+    return (fn () => $this->headers)->call($service->getClient());
 }
 
 afterEach(function () {

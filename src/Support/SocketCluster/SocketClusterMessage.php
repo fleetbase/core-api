@@ -4,6 +4,7 @@ namespace Fleetbase\Support\SocketCluster;
 
 use Illuminate\Broadcasting\Channel;
 use WebSocket\Message\Message;
+use WebSocket\Message\OpcodeRegistry;
 use WebSocket\Message\Text;
 
 /**
@@ -15,10 +16,8 @@ class SocketClusterMessage extends Message
 {
     /**
      * The opcode for the message.
-     *
-     * @var string
      */
-    protected $opcode = 'text';
+    protected string $opcode = 'text';
 
     /**
      * The event name for publishing messages.
@@ -57,14 +56,25 @@ class SocketClusterMessage extends Message
         $this->cid = $cid;
 
         if ($channel === '#handshake') {
-            $this->payload = static::createSocketClusterHandshake($cid);
+            $content = static::createSocketClusterHandshake($cid);
         } else {
             $this->channel = $channel;
             $this->data    = $data;
-            $this->payload = static::createSocketClusterPayload($data, $channel, $cid);
+            $content       = static::createSocketClusterPayload($data, $channel, $cid);
         }
 
-        $this->timestamp = new \DateTime();
+        parent::__construct($content);
+    }
+
+    /**
+     * Split the message into text frames.
+     *
+     * The websocket library looks the opcode up by exact class name and refuses a subclass, so
+     * the frames are made by a plain text message with the same content.
+     */
+    public function getFrames(int $frameSize = 4096, ?OpcodeRegistry $opcodeRegistry = null): array
+    {
+        return (new Text($this->getContent()))->getFrames($frameSize, $opcodeRegistry);
     }
 
     public static function createSocketClusterHandshake(int $cid = 1)
