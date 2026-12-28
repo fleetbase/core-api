@@ -43,12 +43,31 @@ class VerificationMail extends Mailable
         return $this
             ->subject($this->verificationCode->code . ' is your ' . config('app.name') . ' verification code')
             ->markdown('fleetbase::mail.verification', [
-                'appName'     => config('app.name'),
-                'currentHour' => now()->hour,
-                'user'        => $this->verificationCode->subject,
-                'code'        => $this->verificationCode->code,
-                'type'        => $this->verificationCode->for,
-                'content'     => $this->content,
+                'appName'   => config('app.name'),
+                'user'      => $this->verificationCode->subject,
+                'code'      => $this->verificationCode->code,
+                'type'      => $this->verificationCode->for,
+                'expiresIn' => $this->expiresIn(),
+                'content'   => $this->content,
             ]);
+    }
+
+    /**
+     * How long the code still works, in words ("1 hour", "10 minutes"), or null when it never
+     * expires. Rounded up, so a code sent a moment ago reads as its full time.
+     */
+    protected function expiresIn(): ?string
+    {
+        $expiresAt = $this->verificationCode->expires_at;
+        if (!$expiresAt) {
+            return null;
+        }
+
+        $minutes = max(1, (int) ceil(($expiresAt->getTimestamp() - now()->getTimestamp()) / 60));
+        $hours   = intdiv($minutes, 60);
+
+        return $minutes % 60 === 0
+            ? $hours . ' ' . ($hours === 1 ? 'hour' : 'hours')
+            : $minutes . ' ' . ($minutes === 1 ? 'minute' : 'minutes');
     }
 }

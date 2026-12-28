@@ -57,7 +57,6 @@ class UserCredentialsMail extends Mailable
             with: [
                 'user'              => $this->user,
                 'plaintextPassword' => $this->plaintextPassword,
-                'currentHour'       => now()->hour,
             ]
         );
     }

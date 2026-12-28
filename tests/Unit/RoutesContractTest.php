@@ -502,6 +502,8 @@ namespace {
 
         $expected = [
             ['GET', 'int/v1/admin/health', 'AdminHealthController@index', false],
+            ['GET', 'int/v1/admin/mail-previews', 'AdminMailPreviewController@index', false],
+            ['GET', 'int/v1/admin/mail-previews/{id}', 'AdminMailPreviewController@show', false],
             ['GET', 'int/v1/admin/jobs/queues', 'AdminJobController@queues', false],
             ['GET', 'int/v1/admin/jobs/failed', 'AdminJobController@failed', false],
             ['POST', 'int/v1/admin/jobs/failed/retry', 'AdminJobController@retry', false],

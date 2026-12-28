@@ -508,6 +508,7 @@ class CoreServiceProvider extends ServiceProvider
             \Fleetbase\Notifications\UserCreated::class,
             \Fleetbase\Notifications\UserAcceptedCompanyInvite::class,
         ]);
+        \Fleetbase\Support\CoreMailPreviews::register();
     }
 
     /**
@@ -541,7 +542,7 @@ class CoreServiceProvider extends ServiceProvider
      */
     public function registerAdminOperations(): void
     {
-        \Fleetbase\Support\AdminCapabilities::register(['health', 'jobs', 'schedule_run', 'backup_download', 'backup_verify']);
+        \Fleetbase\Support\AdminCapabilities::register(['health', 'jobs', 'schedule_run', 'backup_download', 'backup_verify', 'mail_previews']);
         \Fleetbase\Support\AdminCapabilities::register('backup_restore', function () {
             return filter_var(config('database-backups.restore_enabled', true), FILTER_VALIDATE_BOOLEAN)
                 && (new \Fleetbase\Support\MaintenanceMode())->available();

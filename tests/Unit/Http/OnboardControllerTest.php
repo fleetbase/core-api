@@ -1210,7 +1210,7 @@ function first_account_setup(): array
 
 function first_account_mail_text(Illuminate\Notifications\Messages\MailMessage $mail): string
 {
-    return implode("\n", array_merge([$mail->subject, $mail->greeting], $mail->introLines, [$mail->actionText, $mail->actionUrl]));
+    return implode("\n", array_merge([$mail->subject, $mail->greeting], $mail->introLines, [$mail->actionText, $mail->actionUrl], $mail->outroLines));
 }
 
 test('first account service knows whether an organization or the same admin already exists', function () {
@@ -1251,7 +1251,7 @@ test('first account service creates a verified admin with a password and emails 
     expect($notification->via($user))->toBe(['mail'])
         ->and($notification->toArray($user))->toBe(['organization' => 'Parcel Co'])
         ->and($text)->toContain('Your Fleetbase is ready')
-        ->and($text)->toContain('Hello, Ada Lovelace')
+        ->and($text)->toContain('Hi Ada Lovelace,')
         ->and($text)->toContain('administrator of Parcel Co')
         ->and($text)->toContain('https://console.fleetbase.test/auth/login')
         ->and($text)->not->toContain('Str0ng!Pass');
@@ -1280,7 +1280,7 @@ test('first account service emails a link to set a password when none was given'
         ->and($text)->toContain('Set your password for Fleetbase')
         ->and($text)->toContain('administrator of Parcel Co')
         ->and($text)->toContain('works for 24 hours')
-        ->and($text)->toContain('Your code: ' . $notification->code);
+        ->and($text)->toContain('enter ' . $notification->code);
 });
 
 test('first account service sends nothing without notify', function () {

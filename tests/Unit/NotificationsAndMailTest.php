@@ -210,10 +210,11 @@ test('invite notifications build console URLs mail actions and compact array pay
 
     expect($invited->via($recipient))->toBe(['mail'])
         ->and($invited->url)->toBe('https://console.example.test/join/org/join-token')
-        ->and($invitedMail->subject)->toBe('You\'ve been invited to join Invite Co on Fleetbase!')
-        ->and($invitedMail->greeting)->toBe('Hello, Recipient User!')
-        ->and($invitedMail->introLines)->toContain('Your invitiation code: INV1234')
-        ->and($invitedMail->actionText)->toBe('Accept Invitation')
+        ->and($invitedMail->subject)->toBe('Sender User invited you to join Invite Co on Fleetbase')
+        ->and($invitedMail->greeting)->toBe('Hi Recipient User,')
+        ->and($invitedMail->markdown)->toBe('fleetbase::mail.notice')
+        ->and($invitedMail->outroLines)->toContain('If you are asked for a code, enter INV1234.')
+        ->and($invitedMail->actionText)->toBe('Accept the invitation')
         ->and($invitedMail->actionUrl)->toBe('https://console.example.test/join/org/join-token')
         ->and($invited->toArray($recipient))->toBe([
             'invite_id'  => 'invite-1',
@@ -294,16 +295,16 @@ test('mailables expose envelopes markdown views and view data contracts', functi
         ->and($credentialsEnvelope->subject)->toBe('Your login credentials for Mail Co on Fleetbase')
         ->and($credentialsContent->markdown)->toBe('fleetbase::mail.user-credentials')
         ->and($credentialsContent->with['plaintextPassword'])->toBe('plain-secret')
-        ->and($credentialsContent->with['currentHour'])->toBe(15)
+        ->and($credentialsContent->with)->not->toHaveKey('currentHour')
         ->and($verificationMail->subject)->toBe('777888 is your Fleetbase verification code')
         ->and($verificationMail->markdown)->toBe('fleetbase::mail.verification')
         ->and($verificationMail->viewData)->toMatchArray([
-            'appName'     => 'Fleetbase',
-            'currentHour' => 15,
-            'user'        => $user,
-            'code'        => '777888',
-            'type'        => 'email_verification',
-            'content'     => 'Use this code to continue.',
+            'appName'   => 'Fleetbase',
+            'user'      => $user,
+            'code'      => '777888',
+            'type'      => 'email_verification',
+            'expiresIn' => null,
+            'content'   => 'Use this code to continue.',
         ]);
 });
 

@@ -581,6 +581,7 @@ namespace {
             'backup_download' => true,
             'backup_verify'   => true,
             'backup_restore'  => true,
+            'mail_previews'   => true,
         ]);
 
         config(['database-backups.restore_enabled' => false]);
