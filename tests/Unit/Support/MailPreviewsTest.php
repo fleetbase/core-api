@@ -8,13 +8,21 @@ use Fleetbase\Support\CoreMailPreviews;
 use Fleetbase\Support\MailPreviews;
 use Fleetbase\Support\MailSamples;
 use Fleetbase\Support\Utils;
-use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Mail\Mailable;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+
+// The host app's helper; the test harness has none. ApnChannelTest declares the same one, and a full
+// run keeps whichever file is loaded first, so both record to the same place.
+if (!function_exists('report')) {
+    function report($exception): void
+    {
+        $GLOBALS['apn_channel_reported'][] = $exception;
+    }
+}
 
 class MailPreviewSampleMail extends Mailable
 {
@@ -67,6 +75,7 @@ beforeEach(function () {
 });
 
 afterEach(function () {
+    unset($GLOBALS['apn_channel_reported']);
     MailPreviews::flush();
 });
 
@@ -131,9 +140,7 @@ test('whatever an email writes while it renders is rolled back, also when it fai
 });
 
 test('the endpoint lists the emails, and says why one is missing or fails', function () {
-    $handler = Mockery::mock(ExceptionHandler::class);
-    $handler->shouldReceive('report')->once();
-    app()->instance(ExceptionHandler::class, $handler);
+    $GLOBALS['apn_channel_reported'] = [];
     MailPreviews::register('Core', [
         ['class' => MailPreviewSampleMail::class, 'name' => 'Works', 'sample' => fn () => new MailPreviewSampleMail('ok')],
         ['class' => MailPreviewSampleMail::class, 'name' => 'Fails', 'sample' => fn () => throw new RuntimeException('no view')],
@@ -144,7 +151,9 @@ test('the endpoint lists the emails, and says why one is missing or fails', func
         ->and($controller->show('core-works')->getData(true)['email']['html'])->toBe('ok')
         ->and($controller->show('core-unknown')->getStatusCode())->toBe(404)
         ->and($controller->show('core-fails')->getStatusCode())->toBe(422)
-        ->and(json_encode($controller->show('core-unknown')->getData(true)))->toContain('no preview');
+        ->and(json_encode($controller->show('core-unknown')->getData(true)))->toContain('no preview')
+        ->and($GLOBALS['apn_channel_reported'])->toHaveCount(1)
+        ->and($GLOBALS['apn_channel_reported'][0]->getMessage())->toBe('no view');
 });
 
 test('every email core can send has a preview', function () {
