@@ -24,8 +24,9 @@ class FirstAdminReady extends Notification
     public function toMail($notifiable)
     {
         return (new MailMessage())
+            ->markdown('fleetbase::mail.notice')
             ->subject('Your Fleetbase is ready')
-            ->greeting('Hello, ' . $notifiable->name)
+            ->greeting('Hi ' . $notifiable->name . ',')
             ->line('Fleetbase is installed, and you are the administrator of ' . $this->organizationName . '.')
             ->line('Sign in with this email address and the password you chose during the install.')
             ->action('Sign in', Utils::consoleUrl('auth/login'));

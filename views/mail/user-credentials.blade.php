@@ -1,27 +1,22 @@
-<x-mail-layout>
-<h2 style="font-size: 18px; font-weight: 600;">
 @php
-    // Blade only treats `@` as a directive when the preceding character is NOT a word
-    // character — the rule that keeps `foo@bar.com` from compiling. `Good Morning@if(...)`
-    // therefore stayed literal text while its `@endif` still compiled, leaving an
-    // unmatched endif that broke the enclosing if/elseif/else. The whole view failed to
-    // parse, so every mail using it threw instead of sending.
-    //
-    // Build the greeting in one expression instead, so no directive ever sits against a
-    // word. delinkify() returns '' for a null or empty name, which is what makes the
-    // no-name case fall through to the bare greeting.
-    $greeting  = $currentHour < 12 ? 'Good Morning' : ($currentHour < 18 ? 'Good Afternoon' : 'Good Evening');
-    $recipient = \Fleetbase\Support\Utils::delinkify($user?->name);
+    // delinkify() already escapes, so the name is printed raw, inside <p> where Markdown is not read.
+    $recipient = \Fleetbase\Support\Utils::delinkify($user?->name) ?: 'there';
 @endphp
-{{ $recipient === '' ? $greeting : $greeting . ', ' . $recipient }}!
-</h2>
+<x-mail-layout>
+# Your sign-in details
 
-Your login credentials:
-<br />
-<br />
-Your Email: {{ $user->email }}
-<br />
-Your Password: {{ $plaintextPassword }}
-<br />
-Console URL: {{ \Fleetbase\Support\Utils::consoleUrl() }}
+<p>Hi {!! $recipient !!},</p>
+
+<p>Use these details to sign in to {{ config('app.name') }}:</p>
+
+<p>
+Email: <strong>{{ $user->email }}</strong><br />
+Password: <strong>{{ $plaintextPassword }}</strong>
+</p>
+
+<x-mail::button :url="\Fleetbase\Support\Utils::consoleUrl('auth/login')">
+Sign in
+</x-mail::button>
+
+<p style="color: #6b7280; font-size: 13px;">Change this password after you sign in.</p>
 </x-mail-layout>
