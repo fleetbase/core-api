@@ -318,13 +318,14 @@ test('branding settings response returns configured defaults when no overrides e
     expect($response->getStatusCode())->toBe(200)
         ->and($response->getData(true))->toBe([
             'brand' => [
-                'id'            => 1,
-                'uuid'          => 1,
-                'icon_url'      => 'https://static.example.test/default-icon.svg',
-                'logo_url'      => 'https://static.example.test/default-logo.svg',
-                'icon_uuid'     => null,
-                'logo_uuid'     => null,
-                'default_theme' => 'dark',
+                'id'              => 1,
+                'uuid'            => 1,
+                'icon_url'        => 'https://static.example.test/default-icon.svg',
+                'logo_url'        => 'https://static.example.test/default-logo.svg',
+                'icon_uuid'       => null,
+                'logo_uuid'       => null,
+                'default_theme'   => 'dark',
+                'onboarding_text' => null,
             ],
         ]);
 });
@@ -347,13 +348,14 @@ test('save branding settings persists selected assets and resolves file backed u
     expect($response->getStatusCode())->toBe(200)
         ->and($response->getData(true))->toBe([
             'brand' => [
-                'id'            => 1,
-                'uuid'          => 1,
-                'icon_url'      => 'https://s3.example.test/temporary/branding/icon.svg',
-                'logo_url'      => 'https://s3.example.test/temporary/branding/logo.png',
-                'icon_uuid'     => $iconUuid,
-                'logo_uuid'     => $logoUuid,
-                'default_theme' => 'light',
+                'id'              => 1,
+                'uuid'            => 1,
+                'icon_url'        => 'https://s3.example.test/temporary/branding/icon.svg',
+                'logo_url'        => 'https://s3.example.test/temporary/branding/logo.png',
+                'icon_uuid'       => $iconUuid,
+                'logo_uuid'       => $logoUuid,
+                'default_theme'   => 'light',
+                'onboarding_text' => null,
             ],
         ])
         ->and(Setting::lookup('branding.icon_uuid'))->toBe($iconUuid)
@@ -383,16 +385,58 @@ test('save branding settings clears asset overrides when uuids are omitted and p
     expect($response->getStatusCode())->toBe(200)
         ->and($response->getData(true))->toBe([
             'brand' => [
-                'id'            => 1,
-                'uuid'          => 1,
-                'icon_url'      => 'https://static.example.test/default-icon.svg',
-                'logo_url'      => 'https://static.example.test/default-logo.svg',
-                'icon_uuid'     => null,
-                'logo_uuid'     => null,
-                'default_theme' => 'light',
+                'id'              => 1,
+                'uuid'            => 1,
+                'icon_url'        => 'https://static.example.test/default-icon.svg',
+                'logo_url'        => 'https://static.example.test/default-logo.svg',
+                'icon_uuid'       => null,
+                'logo_uuid'       => null,
+                'default_theme'   => 'light',
+                'onboarding_text' => null,
             ],
         ])
         ->and(Setting::lookup('branding.icon_uuid'))->toBeNull()
         ->and(Setting::lookup('branding.logo_uuid'))->toBeNull()
         ->and(Setting::lookup('branding.default_theme'))->toBe('light');
 });
+
+test('save branding settings persists the onboarding text for the public branding response', function () {
+    setting_controller_branding_fixtures();
+    $text = "By giving your phone number you agree to receive SMS.\n\n[Terms](https://example.test/terms)";
+
+    $response = (new SettingController())->saveBrandingSettings(setting_controller_branding_request([
+        'brand' => ['onboarding_text' => "  {$text}\n"],
+    ]));
+
+    expect($response->getData(true)['brand']['onboarding_text'])->toBe($text)
+        ->and((new SettingController())->getBrandingSettings()->getData(true)['brand']['onboarding_text'])->toBe($text)
+        ->and(Setting::lookup('branding.onboarding_text'))->toBe($text);
+});
+
+test('save branding settings keeps the onboarding text when the request does not send it', function () {
+    setting_controller_branding_fixtures();
+    Setting::configure('branding.onboarding_text', 'Message rates may apply.');
+
+    $response = (new SettingController())->saveBrandingSettings(setting_controller_branding_request([
+        'brand' => ['default_theme' => 'light'],
+    ]));
+
+    expect($response->getData(true)['brand']['onboarding_text'])->toBe('Message rates may apply.');
+});
+
+test('save branding settings clears the onboarding text when it is empty or not text', function (mixed $value) {
+    setting_controller_branding_fixtures();
+    Setting::configure('branding.onboarding_text', 'Message rates may apply.');
+
+    $response = (new SettingController())->saveBrandingSettings(setting_controller_branding_request([
+        'brand' => ['onboarding_text' => $value],
+    ]));
+
+    expect($response->getData(true)['brand']['onboarding_text'])->toBeNull()
+        ->and(Setting::lookup('branding.onboarding_text'))->toBeNull();
+})->with([
+    'null'       => [null],
+    'empty'      => [''],
+    'whitespace' => [" \n "],
+    'array'      => [['not' => 'text']],
+]);

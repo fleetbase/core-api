@@ -841,7 +841,7 @@ class SettingController extends Controller
         $logoUuid     = $request->input('brand.logo_uuid');
         $defaultTheme = $request->input('brand.default_theme');
 
-        AdminAudit::settings('branding', ['branding.default_theme', 'branding.icon_uuid', 'branding.logo_uuid'], function () use ($defaultTheme, $iconUuid, $logoUuid) {
+        AdminAudit::settings('branding', ['branding.default_theme', 'branding.icon_uuid', 'branding.logo_uuid', 'branding.onboarding_text'], function () use ($request, $defaultTheme, $iconUuid, $logoUuid) {
             if ($defaultTheme) {
                 Setting::configure('branding.default_theme', $defaultTheme);
             }
@@ -856,6 +856,12 @@ class SettingController extends Controller
                 Setting::configure('branding.logo_uuid', $logoUuid);
             } else {
                 Setting::configure('branding.logo_uuid', null);
+            }
+
+            // A console from before this setting does not send it: leave what is saved alone.
+            if ($request->has('brand.onboarding_text')) {
+                $onboardingText = $request->input('brand.onboarding_text');
+                Setting::configure('branding.onboarding_text', is_string($onboardingText) && trim($onboardingText) !== '' ? trim($onboardingText) : null);
             }
         });
 

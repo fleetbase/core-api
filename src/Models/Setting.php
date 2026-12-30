@@ -352,7 +352,8 @@ class Setting extends EloquentModel
     /**
      * Retrieve the branding settings.
      *
-     * This function fetches the branding settings, including icon URL, logo URL, and default theme.
+     * This function fetches the branding settings, including icon URL, logo URL, default theme,
+     * and the Markdown text shown on the onboarding page.
      * It first retrieves the values from the configuration and then checks for any overrides
      * in the settings database. If the icon or logo UUID is valid, it fetches the corresponding
      * file record to get the URL.
@@ -370,6 +371,7 @@ class Setting extends EloquentModel
         $iconUuid         = static::where('key', 'branding.icon_uuid')->value('value');
         $logoUuid         = static::where('key', 'branding.logo_uuid')->value('value');
         $defaultTheme     = static::where('key', 'branding.default_theme')->value('value');
+        $onboardingText   = static::where('key', 'branding.onboarding_text')->value('value');
 
         // get icon file record
         if (Str::isUuid($iconUuid)) {
@@ -390,9 +392,10 @@ class Setting extends EloquentModel
         }
 
         // set branding settings
-        $brandingSettings['icon_uuid']     = $iconUuid;
-        $brandingSettings['logo_uuid']     = $logoUuid;
-        $brandingSettings['default_theme'] = $defaultTheme ?? 'dark';
+        $brandingSettings['icon_uuid']       = $iconUuid;
+        $brandingSettings['logo_uuid']       = $logoUuid;
+        $brandingSettings['default_theme']   = $defaultTheme ?? 'dark';
+        $brandingSettings['onboarding_text'] = $onboardingText;
 
         return $brandingSettings;
     }
