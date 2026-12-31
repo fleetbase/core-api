@@ -1116,9 +1116,9 @@ class SettingController extends Controller
             $response = $socketClusterClient->response();
             // @codeCoverageIgnoreStart
             // SocketClusterService::send() catches these transport failures internally and returns false.
-        } catch (\WebSocket\ConnectionException $e) {
+        } catch (\WebSocket\Exception\ConnectionFailureException $e) {
             $message = $e->getMessage();
-        } catch (\WebSocket\TimeoutException $e) {
+        } catch (\WebSocket\Exception\ConnectionTimeoutException $e) {
             $message = $e->getMessage();
         } catch (\Throwable $e) {
             $message = $e->getMessage();

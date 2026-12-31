@@ -18,7 +18,7 @@ class SocketClusterMessage extends Message
      *
      * @var string
      */
-    protected $opcode = 'text';
+    protected string $opcode = 'text';
 
     /**
      * The event name for publishing messages.
@@ -57,11 +57,11 @@ class SocketClusterMessage extends Message
         $this->cid = $cid;
 
         if ($channel === '#handshake') {
-            $this->payload = static::createSocketClusterHandshake($cid);
+            parent::__construct(static::createSocketClusterHandshake($cid));
         } else {
             $this->channel = $channel;
             $this->data    = $data;
-            $this->payload = static::createSocketClusterPayload($data, $channel, $cid);
+            parent::__construct(static::createSocketClusterPayload($data, $channel, $cid));
         }
 
         $this->timestamp = new \DateTime();

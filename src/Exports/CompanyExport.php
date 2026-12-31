@@ -54,7 +54,7 @@ class CompanyExport implements FromCollection, WithHeadings, WithMapping, WithCo
     /**
      * @return \Illuminate\Support\Collection
      */
-    public function collection()
+    public function collection(): \Illuminate\Support\Enumerable
     {
         if ($this->selections) {
             return Company::whereIn('uuid', $this->selections)->with(['companyUsers'])->get();

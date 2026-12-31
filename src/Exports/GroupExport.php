@@ -45,7 +45,7 @@ class GroupExport implements FromCollection, WithHeadings, WithMapping, WithColu
     /**
      * @return \Illuminate\Support\Collection
      */
-    public function collection()
+    public function collection(): \Illuminate\Support\Enumerable
     {
         if ($this->selections) {
             return Group::whereIn('uuid', $this->selections)->get();
