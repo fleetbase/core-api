@@ -64,7 +64,7 @@ class UserExport implements FromCollection, WithHeadings, WithMapping, WithColum
     /**
      * @return \Illuminate\Support\Collection
      */
-    public function collection()
+    public function collection(): \Illuminate\Support\Enumerable
     {
         if (!empty($this->selections)) {
             return User::where('company_uuid', session('company'))->whereIn('uuid', $this->selections)->get();

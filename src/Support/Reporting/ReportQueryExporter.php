@@ -135,13 +135,13 @@ class ReportQueryExporter
         // Set headers
         $columnIndex = 1;
         foreach ($this->columns as $column) {
-            $cellCoordinate = $sheet->getCellByColumnAndRow($columnIndex, 1);
+            $cellCoordinate = $sheet->getCell([$columnIndex, 1]);
             $cellCoordinate->setValue($column['label']);
             $columnIndex++;
         }
 
         // Apply header styling
-        $headerRange = 'A1:' . $sheet->getCellByColumnAndRow(count($this->columns), 1)->getCoordinate();
+        $headerRange = 'A1:' . $sheet->getCell([count($this->columns), 1])->getCoordinate();
         $sheet->getStyle($headerRange)->applyFromArray($headerStyle);
 
         // Set data
@@ -154,7 +154,7 @@ class ReportQueryExporter
 
                 // Format and set value
                 $formattedValue = $this->formatCellValue($value, $column);
-                $cell           = $sheet->getCellByColumnAndRow($columnIndex, $rowIndex);
+                $cell           = $sheet->getCell([$columnIndex, $rowIndex]);
                 $cell->setValue($formattedValue);
 
                 // Apply column-specific formatting
@@ -167,13 +167,13 @@ class ReportQueryExporter
 
         // Auto-size columns
         foreach (range(1, count($this->columns)) as $columnIndex) {
-            $columnLetter = $sheet->getCellByColumnAndRow($columnIndex, 1)->getColumn();
+            $columnLetter = $sheet->getCell([$columnIndex, 1])->getColumn();
             $sheet->getColumnDimension($columnLetter)->setAutoSize(true);
         }
 
         // Add data borders
         if ($rowIndex > 2) {
-            $dataRange = 'A2:' . $sheet->getCellByColumnAndRow(count($this->columns), $rowIndex - 1)->getCoordinate();
+            $dataRange = 'A2:' . $sheet->getCell([count($this->columns), $rowIndex - 1])->getCoordinate();
             $sheet->getStyle($dataRange)->applyFromArray([
                 'borders' => [
                     'allBorders' => [

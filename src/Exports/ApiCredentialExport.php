@@ -57,7 +57,7 @@ class ApiCredentialExport implements FromCollection, WithHeadings, WithMapping, 
     /**
      * @return \Illuminate\Support\Collection
      */
-    public function collection()
+    public function collection(): \Illuminate\Support\Enumerable
     {
         if ($this->selections) {
             return ApiCredential::whereIn('uuid', $this->selections)->get();

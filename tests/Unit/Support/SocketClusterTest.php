@@ -6,9 +6,10 @@ use Fleetbase\Support\SocketCluster\SocketClusterMessage;
 use Fleetbase\Support\SocketCluster\SocketClusterService;
 use Illuminate\Broadcasting\Channel;
 use WebSocket\Client;
-use WebSocket\ConnectionException;
+use WebSocket\Exception\ConnectionFailureException;
 use WebSocket\Message\Text;
-use WebSocket\TimeoutException;
+use WebSocket\Exception\ConnectionTimeoutException;
+use WebSocket\Message\Message;
 
 class SocketClusterServiceProbe extends SocketClusterService
 {
@@ -37,25 +38,27 @@ class SocketClusterClientFake extends Client
     {
     }
 
-    public function send($payload, string $opcode = 'text', ?bool $masked = null): void
+    public function send(Message $payload): Message
     {
         if ($this->sendException) {
             throw $this->sendException;
         }
 
         $this->sent[] = $payload;
+
+        return $payload;
     }
 
-    public function receive()
+    public function receive(): Message
     {
         if ($this->receiveException) {
             throw $this->receiveException;
         }
 
-        return array_shift($this->receives) ?? null;
+        return new Text(array_shift($this->receives) ?? '');
     }
 
-    public function close(int $status = 1000, string $message = 'ttfn'): void
+    public function disconnect(): void
     {
         $this->closed++;
     }
@@ -317,7 +320,7 @@ it('captures socket cluster send and handshake failures without throwing', funct
     expect($handshakeService->handshake(10))->toBeFalse()
         ->and($handshakeService->handshakeError())->toBe($message);
 })->with([
-    'connection exception' => [new ConnectionException('socket unavailable'), 'socket unavailable'],
-    'timeout exception'    => [new TimeoutException('socket timed out'), 'socket timed out'],
+    'connection exception' => [new ConnectionFailureException('socket unavailable'), 'socket unavailable'],
+    'timeout exception'    => [new ConnectionTimeoutException('socket timed out'), 'socket timed out'],
     'generic exception'    => [new RuntimeException('socket failed'), 'socket failed'],
 ]);

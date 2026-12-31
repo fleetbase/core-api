@@ -97,7 +97,17 @@ class SocketClusterService
     {
         $this->options = $options = $this->getOptions($options);
         $this->uri     = $uri = $this->parseOptions($options);
-        $this->client  = new Client($uri, $options);
+        $this->client = new Client($uri);
+        if (isset($options['timeout'])) {
+            $this->client->setTimeout((float) $options['timeout']);
+        }
+        foreach ((array) ($options['headers'] ?? []) as $name => $value) {
+            $this->client->addHeader($name, $value);
+        }
+        if (isset($options['context'])) {
+            $context = is_resource($options['context']) ? $options['context'] : stream_context_create($options['context']);
+            $this->client->setContext(new \Phrity\Net\Context($context));
+        }
     }
 
     /**
@@ -152,8 +162,8 @@ class SocketClusterService
      *
      * @return bool returns true if the message was sent successfully, false otherwise
      *
-     * @throws \WebSocket\ConnectionException if there is a connection error
-     * @throws \WebSocket\TimeoutException    if the operation times out
+     * @throws \WebSocket\Exception\ConnectionFailureException if there is a connection error
+     * @throws \WebSocket\Exception\ConnectionTimeoutException    if the operation times out
      * @throws \Throwable                     if any other error occurs
      */
     public function send($channel, array $data = []): bool
@@ -169,12 +179,12 @@ class SocketClusterService
         try {
             $this->handshake($cid);
             $this->client->send($message);
-            $this->response = $this->client->receive();
-            $this->client->close();
+            $this->response = $this->client->receive()->getContent();
+            $this->client->disconnect();
             $this->sent = true;
-        } catch (\WebSocket\TimeoutException $e) {
+        } catch (\WebSocket\Exception\ConnectionTimeoutException $e) {
             $this->error = $e->getMessage();
-        } catch (\WebSocket\ConnectionException $e) {
+        } catch (\WebSocket\Exception\ConnectionFailureException $e) {
             $this->error = $e->getMessage();
         } catch (\Throwable $e) {
             $this->error = $e->getMessage();
@@ -328,8 +338,8 @@ class SocketClusterService
      *
      * @return bool returns true if the handshake was sent successfully, false otherwise
      *
-     * @throws \WebSocket\ConnectionException if there is a connection error
-     * @throws \WebSocket\TimeoutException    if the operation times out
+     * @throws \WebSocket\Exception\ConnectionFailureException if there is a connection error
+     * @throws \WebSocket\Exception\ConnectionTimeoutException    if the operation times out
      * @throws \Throwable                     if any other error occurs
      */
     public function handshake($cid)
@@ -339,11 +349,11 @@ class SocketClusterService
 
         try {
             $this->client->send($handshake);
-            $this->handshakeResponse = $this->client->receive();
+            $this->handshakeResponse = $this->client->receive()->getContent();
             $this->handshakeSent     = true;
-        } catch (\WebSocket\TimeoutException $e) {
+        } catch (\WebSocket\Exception\ConnectionTimeoutException $e) {
             $this->handshakeError = $e->getMessage();
-        } catch (\WebSocket\ConnectionException $e) {
+        } catch (\WebSocket\Exception\ConnectionFailureException $e) {
             $this->handshakeError = $e->getMessage();
         } catch (\Throwable $e) {
             $this->handshakeError = $e->getMessage();

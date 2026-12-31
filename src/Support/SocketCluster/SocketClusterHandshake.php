@@ -14,7 +14,7 @@ class SocketClusterHandshake extends SocketClusterMessage
      *
      * @var string
      */
-    protected $opcode = 'text';
+    protected string $opcode = 'text';
 
     /**
      * Create a new SocketCluster Handshake Message instance.
